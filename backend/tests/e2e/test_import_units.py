@@ -2,6 +2,7 @@
 
 * MTR → meter, LIK / LNK → link, PCS → pcs, SET → set.
 * BOX is a unit of its own now: offered in the unit list, and imported as box.
+* BTG (batang — bar stock) likewise, and BATANG reads as btg.
 * Opening stock and the buying price come in with them.
 """
 import asyncio, io, os, sys, uuid
@@ -36,6 +37,7 @@ async def main():
 
     units = J(await c.get("/price-requests/catalog", headers=d)).get("units")
     check("box is in the unit list", "box" in (units or []), str(units))
+    check("btg is in the unit list", "btg" in (units or []), str(units))
 
     data = sheet([
         ["Kode Barang", "Nama Barang", "Kuantitas Saldo Awal", "Satuan", "Harga Beli", "Nilai Total Biaya"],
@@ -45,17 +47,20 @@ async def main():
         [f"U4-{TAG}", f"PIN {TAG}", 40, "PCS", 27750, 1110000],
         [f"U5-{TAG}", f"CHAIN ASSY {TAG}", 2, "SET", 17426477.34, 34852954.68],
         [f"U6-{TAG}", f"ROLLER CHAIN {TAG}", 10, "LNK", 5000, 50000],
+        [f"U7-{TAG}", f"AS SHAFT S45C {TAG}", 4, "BTG", 650000, 2600000],
+        [f"U8-{TAG}", f"ROUND BAR {TAG}", 2, "Batang", 400000, 800000],
     ])
     up = lambda: {"file": ("stok.xlsx", data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
     p = J(await c.post("/imports/items/preview", headers=d, files=up()))
     by = {x["sku"]: x for x in p.get("rows", [])}
-    want = {"U1": "link", "U2": "meter", "U3": "box", "U4": "pcs", "U5": "set", "U6": "link"}
+    want = {"U1": "link", "U2": "meter", "U3": "box", "U4": "pcs", "U5": "set", "U6": "link",
+            "U7": "btg", "U8": "btg"}
     for k, u in want.items():
         got = (by.get(f"{k}-{TAG}") or {}).get("uom")
         check(f"{k}: comes in as {u}", got == u, str(got))
 
     r = J(await c.post("/imports/items/commit", headers=d, files=up(), data={"limit": 10, "confirm": "IMPORT"}))
-    check("all six are created", r.get("created") == 6, str(r)[:200])
+    check("all eight are created", r.get("created") == 8, str(r)[:200])
     inv = J(await c.get("/inventory", headers=d, params={"q": TAG}))
     rows = inv.get("items", inv) if isinstance(inv, dict) else inv
     box = next((x for x in rows if x.get("sku") == f"U3-{TAG}"), {})

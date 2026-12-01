@@ -21,7 +21,10 @@ from app.models.base import TimestampMixin, UUIDPK
 #
 # `box` is for goods bought and kept by the box (bolts, pins, consumables)
 # where the box, not the piece inside it, is what is counted.
-UNITS = ("pcs", "meter", "set", "roll", "link", "box")
+#
+# `btg` (batang) is for bar stock — shafts, rods, steel bars — sold and
+# counted by the length as it comes, not cut to the meter.
+UNITS = ("pcs", "meter", "set", "roll", "link", "box", "btg")
 
 _UOM_SYNONYMS = {
     "pc": "pcs", "pcs": "pcs", "piece": "pcs", "pieces": "pcs", "pce": "pcs",
@@ -38,6 +41,8 @@ _UOM_SYNONYMS = {
     "link": "link", "links": "link", "lnk": "link", "lik": "link", "mata": "link",
     "mata rantai": "link", "pitch": "link", "pitches": "link",
     "box": "box", "boxes": "box", "bx": "box", "dus": "box", "kotak": "box",
+    "btg": "btg", "batang": "btg", "btng": "btg", "bar": "btg", "bars": "btg",
+    "rod": "btg", "rods": "btg",
 }
 
 

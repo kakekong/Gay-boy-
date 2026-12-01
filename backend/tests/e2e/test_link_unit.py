@@ -34,7 +34,7 @@ def why(r):
     return str(b.get("detail")
                or (b.get("errors") or [{}])[0].get("message", "")).lower()
 
-UNITS = ["pcs", "meter", "set", "roll", "link", "box"]
+UNITS = ["pcs", "meter", "set", "roll", "link", "box", "btg"]
 
 
 async def main():

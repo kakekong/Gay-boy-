@@ -64,7 +64,7 @@ async def main():
               "Sprocket", "Roller conveyor", "Others"],
           str([x.get("label") for x in cat.get("categories", [])]))
     check("...and the units come with them, from the same place",
-          cat.get("units") == ["pcs", "meter", "set", "roll", "link", "box"],
+          cat.get("units") == ["pcs", "meter", "set", "roll", "link", "box", "btg"],
           str(cat.get("units")))
 
     # ══ saving one ═══════════════════════════════════════════════════════
