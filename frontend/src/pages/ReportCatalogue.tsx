@@ -17,6 +17,7 @@
  * movement. A gap there is the finding.
  */
 import { Fragment, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen, Loader2, AlertCircle, CheckCircle2, TrendingUp, Scale, Waves,
@@ -36,6 +37,8 @@ interface CatalogueEntry {
   path: string; params: string[]; about: string;
   /** The recap also has a whole-history view (`all=true`). */
   history?: boolean;
+  /** A report with a page of its own, opened from here. */
+  page?: string;
 }
 interface ColumnPnl {
   basis: string; year: number;
@@ -107,7 +110,7 @@ const TOTAL_ROWS: [string, string, string][] = [
 
 const GROUP_ICON: Record<string, typeof TrendingUp> = {
   "Laba Rugi": TrendingUp, Neraca: Scale, "Arus Kas": Waves,
-  Rekap: ClipboardList, "Buku Besar": Library,
+  Rekap: ClipboardList, "Buku Besar": Library, Penjualan: TrendingUp,
 };
 
 export default function ReportCataloguePage() {
@@ -215,7 +218,17 @@ export default function ReportCataloguePage() {
                   )}
                 </div>
               </div>
-              <ReportBody entry={chosen} year={year} month={month} all={whole} />
+              {chosen.page ? (
+                <div className="card p-6 flex items-center justify-between gap-3 flex-wrap">
+                  <p className="text-sm muted max-w-xl">
+                    {t("This report has its own page, with a date range, filters and PDF/Excel export.",
+                       "Laporan ini punya halaman sendiri, dengan rentang tanggal, filter, dan ekspor PDF/Excel.")}
+                  </p>
+                  <Link to={chosen.page} className="btn-primary">{t("Open the report", "Buka laporan")}</Link>
+                </div>
+              ) : (
+                <ReportBody entry={chosen} year={year} month={month} all={whole} />
+              )}
             </>
           )}
         </section>

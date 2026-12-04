@@ -78,6 +78,8 @@ const NAV_GROUPS: { label: string; label_id: string; items: NavItem[] }[] = [
         badgeQuery: "finance-pending" },
       { to: "/finance/reports", label: "Financial reports", label_id: "Laporan keuangan", icon: BarChart3,
         roles: ["finance", "admin", "manager", "director"] },
+      { to: "/finance/sales-detail", label: "Sales by customer", label_id: "Penjualan per pelanggan", icon: BarChart3,
+        roles: ["finance", "manager", "director"] },
       { to: "/finance/payment-verification", label: "Payment verification", label_id: "Verifikasi pembayaran", icon: Banknote,
         roles: ["admin", "finance", "manager", "director"],
         badgeQuery: "claims-pending" },
@@ -295,6 +297,7 @@ export const ROLE_PAGE_ALLOWLIST: Record<string, string[]> = {
     "/report-catalogue",  // Daftar Laporan — the catalogue and its reports
     "/finance/payment-verification",
     "/finance/reports",
+    "/finance/sales-detail",  // Rincian Penjualan Bersih Barang per Pelanggan
     "/finance",
     // Finance approves DP customer POs + issues the DP invoice from the
     // PO detail page, and issues final invoices from the project page —
@@ -608,7 +611,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
                     <NavLink
                       key={n.to}
                       to={n.to}
-                      end={n.to === "/"}
+                      // Finance's pages live under /finance/…, each with its
+                      // own entry; "Finance" lights up only on its own page.
+                      end={n.to === "/" || n.to === "/finance"}
                       onClick={() => setMobileOpen(false)}
                       className={({ isActive }) =>
                         clsx(

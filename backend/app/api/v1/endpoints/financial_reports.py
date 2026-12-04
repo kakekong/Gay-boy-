@@ -759,6 +759,14 @@ CATALOGUE = [
      "path": "/finance/reports/receivables-recap", "params": [], "history": True,
      "about": "What each customer owes us today, how far past due, and the "
               "aging buckets."},
+    {"key": "sales-detail", "group": "Penjualan",
+     "name": "Rincian Penjualan Bersih Barang per Pelanggan",
+     "name_en": "Net sales of goods per customer",
+     "path": "/finance/reports/sales-detail", "params": ["from", "to"],
+     "page": "/finance/sales-detail",
+     "roles": ["finance", "manager", "director"],
+     "about": "Per customer, per item, invoice by invoice: quantity, net sales, "
+              "HPP and gross profit — the Accurate report, from this system's invoices."},
     {"key": "general-ledger", "group": "Buku Besar",
      "name": "Buku Besar", "name_en": "General ledger",
      "path": "/finance/reports/general-ledger", "params": ["year", "month"],
@@ -1050,6 +1058,54 @@ async def sales_recap(
     return {"period": label, "start": start, "end": end, "all": all, "groups": out,
             "count": len(invs), **{k: round(v, 2) for k, v in tot.items()},
             "months": _by_month([r for g in out for r in g["rows"]], "total")}
+
+
+def _sales_detail_window(frm: date | None, to: date | None) -> tuple[date, date]:
+    today = date.today()
+    start = frm or today.replace(day=1)
+    end = to or today
+    if end < start:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "“To” is before “from”.")
+    return start, end
+
+
+@router.get("/sales-detail")
+async def sales_detail(
+    frm: date | None = Query(None, alias="from"), to: date | None = None,
+    customer_id: UUID | None = None, q: str | None = None,
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """Rincian Penjualan Bersih Barang per Pelanggan: per customer, per item,
+    each invoice line — quantity, net sales, HPP, gross profit
+    (services/sales_detail). This month to date unless a window is given."""
+    _no_admin(user)
+    from app.services.sales_detail import build
+    start, end = _sales_detail_window(frm, to)
+    return await build(db, start, end, customer_id=customer_id, q=q)
+
+
+@router.get("/sales-detail/export.{ext}")
+async def sales_detail_export(
+    ext: str, frm: date | None = Query(None, alias="from"), to: date | None = None,
+    customer_id: UUID | None = None, q: str | None = None,
+    db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """The same report as a PDF or an Excel sheet, laid out as Accurate prints it."""
+    _no_admin(user)
+    if ext not in ("pdf", "xlsx"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    from app.services.sales_detail import build
+    from app.services.sales_detail_export import render_pdf, render_xlsx
+    start, end = _sales_detail_window(frm, to)
+    data = await build(db, start, end, customer_id=customer_id, q=q)
+    if ext == "pdf":
+        body, media = render_pdf(data), "application/pdf"
+    else:
+        body = render_xlsx(data)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    name = f"penjualan-per-pelanggan-{start.isoformat()}-{end.isoformat()}.{ext}"
+    return Response(content=body, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/payables-recap")
