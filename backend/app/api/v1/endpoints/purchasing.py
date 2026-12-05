@@ -617,15 +617,25 @@ async def po_prefill(
     # line the deal ordered.
     _mine = await project_po_lines(db, project) if project is not None else None
     _ordered = set(_mine) if _mine is not None else await ordered_line_nos(db, pr.id)
+    # What purchasing took from stock for the job: only the rest is bought
+    # (services/stock_use).
+    from app.models.operation import Project as _Proj
+    from app.services.stock_use import from_stock_by_line
+    _jobs = [project.id] if project is not None else list((await db.scalars(
+        select(_Proj.id).where(_Proj.price_request_id == pr.id))).all())
+    _stock = await from_stock_by_line(db, _jobs)
     items, total, uncosted = [], 0.0, 0
     for it in (pr.items or []):
         qty = float(it.get("qty") or 0)
         if _mine is not None and it.get("line_no") in _mine:
             qty = float(_mine[it["line_no"]])
+        from_stock = float(_stock.get(it.get("line_no"), 0.0)) if it.get("line_no") is not None else 0.0
+        need = qty
+        qty = max(round(qty - from_stock, 4), 0.0)
         unit_cost = float(it.get("cost_price") or 0)
         amount = unit_cost * qty
         customer_ordered = is_ordered(it.get("line_no"), _ordered)
-        if customer_ordered:
+        if customer_ordered and qty > 0:
             total += amount
             if not unit_cost:
                 uncosted += 1
@@ -651,6 +661,11 @@ async def po_prefill(
             "ordered_on": sorted(set(already.get(key, []))),
             # False when the customer's PO left this line out.
             "customer_ordered": customer_ordered,
+            # Taken from stock for the job, and whether that covers it all —
+            # then the line is offered unticked: there is nothing to buy.
+            "from_stock": from_stock,
+            "need_qty": need,
+            "covered_by_stock": from_stock > 0 and qty <= 1e-9,
         })
     return {
         "price_request_id": str(pr.id),

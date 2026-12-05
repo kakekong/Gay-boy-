@@ -24,6 +24,7 @@ const KIND: Record<string, [string, string]> = {
   supplier_payment: ["Supplier payment", "Pembayaran pemasok"],
   supplier_invoice: ["Supplier invoice", "Faktur pemasok"],
   supplier_po_cogs: ["PO cost (HPP)", "HPP dari PO"],
+  stock_allocation_cogs: ["Stock cost (HPP)", "HPP dari stok"],
 };
 const idr = (n: number) => {
   const s = new Intl.NumberFormat("id-ID", { minimumFractionDigits: 2, maximumFractionDigits: 2 })

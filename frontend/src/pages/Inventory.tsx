@@ -29,6 +29,9 @@ interface Item {
   cost_fx_rate?: number | null;
   unit_cost_idr?: number | null;
   current_stock: number;
+  /** Held for jobs until their delivery order, and what is left free. */
+  held?: number;
+  free?: number;
   reorder_point: number;
   reorder_qty: number;
   location: string | null;
@@ -261,6 +264,12 @@ export default function InventoryPage() {
                     <td className="td muted">{i.category ?? "—"}</td>
                     <td className="td text-right tabular-nums font-semibold">
                       {i.current_stock} <span className="muted text-xs">{i.uom}</span>
+                      {!!i.held && (
+                        <div className="text-[11px] font-normal">
+                          <span className="text-teal-700">{i.held} {t("held", "ditahan")}</span>
+                          <span className="muted"> · {i.free} {t("free", "bebas")}</span>
+                        </div>
+                      )}
                       {!!i.on_order && (
                         <div className="text-[11px] font-normal text-brand-700"
                           title={t("Ordered, not received yet", "Sudah dipesan, belum diterima")}>

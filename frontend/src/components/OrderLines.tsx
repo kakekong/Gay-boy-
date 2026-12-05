@@ -57,6 +57,16 @@ export function OrderLines({ projectId, items }: { projectId: string; items: Lin
   const pending = meta.data?.pending ?? null;
   // Purchasing (and the director) correct what lines cost, straight away.
   const mayCost = !!meta.data?.may_cost;
+  // The shelf against each line: what is on hand and free, and what is held
+  // for this job. Purchasing takes a line (or part of it) from stock here.
+  const stock = useQuery({
+    queryKey: ["stock-allocations", projectId],
+    queryFn: () => api.get("/inventory/allocations", { params: { project_id: projectId } })
+      .then((r) => r.data as StockView),
+  });
+  const stockBy = useMemo(() => new Map((stock.data?.lines ?? []).map((l) => [l.line_no, l])), [stock.data]);
+  const mayAllocate = !!stock.data?.may_allocate;
+  const showStock = mayAllocate || (stock.data?.lines ?? []).some((l) => l.allocation);
   const [costing, setCosting] = useState(false);
   const [costs, setCosts] = useState<Record<number, string>>({});
 
@@ -260,6 +270,7 @@ export function OrderLines({ projectId, items }: { projectId: string; items: Lin
                 <th className="th">{t("Spec", "Spek")}</th>
                 {hasCost && <th className="th text-right">{t("Cost", "Biaya")}</th>}
                 {hasSell && <th className="th text-right">{t("Sell", "Jual")}</th>}
+                {showStock && <th className="th">{t("From stock", "Dari stok")}</th>}
               </tr>
             </thead>
             <tbody>
@@ -294,6 +305,16 @@ export function OrderLines({ projectId, items }: { projectId: string; items: Lin
                     </td>
                   )}
                   {hasSell && <td className="td text-right tabular-nums">{it.sell_price != null ? idr(it.sell_price) : "—"}</td>}
+                  {showStock && (
+                    <td className="td">
+                      <StockCell projectId={projectId} line={stockBy.get(it.line_no)} uom={it.uom}
+                        mayAllocate={mayAllocate && it.ordered !== false}
+                        onDone={() => {
+                          qc.invalidateQueries({ queryKey: ["stock-allocations", projectId] });
+                          qc.invalidateQueries({ queryKey: ["po-prefill"] });
+                        }} />
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -438,6 +459,90 @@ export function OrderLines({ projectId, items }: { projectId: string; items: Lin
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+
+interface StockLine {
+  line_no: number; need: number;
+  item: { id: string; sku: string; name: string; uom: string | null; on_hand: number;
+          held: number; free: number; unit_cost?: number | null } | null;
+  allocation: { id: string; qty: number; delivered: number; outstanding: number;
+                status: string } | null;
+}
+interface StockView { lines: StockLine[]; may_allocate: boolean }
+
+const q2 = (n: number) => new Intl.NumberFormat(locale(), { maximumFractionDigits: 3 }).format(n || 0);
+
+/** One line against the shelf: held for this job, free to take, and — for
+ *  purchasing — a quantity to take from stock (0 lets the hold go). */
+function StockCell({ projectId, line, uom, mayAllocate, onDone }: {
+  projectId: string; line?: StockLine; uom: string | null; mayAllocate: boolean; onDone: () => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [qty, setQty] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const a = line?.allocation;
+  const it = line?.item;
+  const save = useMutation({
+    mutationFn: () => api.post("/inventory/allocations", {
+      project_id: projectId, line_no: line!.line_no, qty: Number(qty || 0),
+    }),
+    onSuccess: () => { setOpen(false); setErr(null); onDone(); },
+    onError: (e: any) => setErr(e?.response?.data?.errors?.[0]?.message ?? e?.response?.data?.detail
+                                ?? t("That didn't go through.", "Gagal diproses.")),
+  });
+  if (!line || !it) return <span className="text-xs muted">—</span>;
+  const u = it.uom || uom || "";
+  // Free for this job: what nobody holds, plus what this job already holds.
+  const canTake = Math.min(it.free + (a?.outstanding ?? 0), line.need);
+  if (open) {
+    return (
+      <div className="space-y-1">
+        <div className="flex items-center gap-1">
+          <input type="number" min={0} step="any" autoFocus value={qty}
+            onChange={(e) => setQty(e.target.value)}
+            aria-label={t("Quantity from stock", "Jumlah dari stok")}
+            className="input py-1 w-20 text-right tabular-nums" />
+          <span className="text-xs muted">{u}</span>
+          <button className="btn-primary py-1 px-2 text-xs" disabled={save.isPending}
+            onClick={() => save.mutate()}>{save.isPending ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}</button>
+          <button className="btn-ghost py-1 px-2 text-xs" onClick={() => { setOpen(false); setErr(null); }}><X size={12} /></button>
+        </div>
+        <div className="text-[11px] muted">{t(`up to ${q2(canTake)} ${u}`, `maks. ${q2(canTake)} ${u}`)}</div>
+        {err && <div className="text-[11px] text-red-700 max-w-[16rem]">{err}</div>}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-0.5 text-xs">
+      {a && a.qty > 0 ? (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className={clsx("chip text-[11px]", a.status === "delivered"
+            ? "bg-emerald-50 text-emerald-800" : "bg-teal-50 text-teal-800")}>
+            {a.status === "delivered"
+              ? t(`${q2(a.qty)} ${u} from stock, delivered`, `${q2(a.qty)} ${u} dari stok, terkirim`)
+              : t(`${q2(a.outstanding)} ${u} held`, `${q2(a.outstanding)} ${u} ditahan`)}
+          </span>
+          {a.status !== "delivered" && line.need - a.qty > 1e-9 && (
+            <span className="muted">{t(`buy ${q2(line.need - a.qty)}`, `beli ${q2(line.need - a.qty)}`)}</span>
+          )}
+        </div>
+      ) : (
+        <div className="muted">
+          {it.on_hand > 0
+            ? t(`${q2(it.free)} free of ${q2(it.on_hand)} ${u}`, `${q2(it.free)} bebas dari ${q2(it.on_hand)} ${u}`)
+            : t("none on hand", "stok kosong")}
+        </div>
+      )}
+      {mayAllocate && a?.status !== "delivered" && (canTake > 0 || (a && a.qty > 0)) && (
+        <button className="text-brand-700 hover:underline"
+          onClick={() => { setQty(String(a?.qty || canTake)); setOpen(true); }}>
+          {a && a.qty > 0 ? t("Change", "Ubah") : t("Use stock", "Pakai stok")}
+        </button>
       )}
     </div>
   );

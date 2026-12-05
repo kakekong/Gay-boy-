@@ -32,6 +32,7 @@ AUTO_LABEL = {
     "goods_receipt": "Goods received",
     "supplier_payment": "Supplier payment",
     "supplier_po_cogs": "PO cost (HPP)",
+    "stock_allocation_cogs": "Stock cost (HPP)",
     "quotation": "Quotation won",
     "payment": "Customer payment",
     "salary": "Payroll",

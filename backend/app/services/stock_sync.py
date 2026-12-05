@@ -560,6 +560,13 @@ async def issue_delivery_order(db: AsyncSession, do, user: User | None = None) -
                     user=user, notes=f"Delivered on {ref}")
         touched.append(item.sku)
     await db.flush()
+    # What was held on the shelf for this job goes out with it
+    # (services/stock_use), and its HPP follows the job's rule.
+    from app.services.stock_use import consume_for_delivery
+    await consume_for_delivery(db, do)
+    if getattr(do, "project_id", None):
+        from app.services.ledger import sync_allocation_cogs
+        await sync_allocation_cogs(db, do.project_id, created_by=user.id if user else None)
     return touched
 
 
@@ -600,6 +607,10 @@ async def reverse(db: AsyncSession, reference: str, reason: str,
                     notes=f"Reversed — {reference} withdrawn")
         done += 1
     await db.flush()
+    if reason == "do_out":
+        # A withdrawn delivery puts back what it took from a job's hold.
+        from app.services.stock_use import restore_delivery
+        await restore_delivery(db, reference)
     return done
 
 

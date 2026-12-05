@@ -26,6 +26,7 @@ interface History {
     unit_cost: number | null; cost_currency: string | null;
     cost_fx_rate: number | null; unit_cost_idr: number | null;
     current_stock: number; reorder_point: number; location: string | null;
+    held?: number; free?: number;
     supplier_hint: string | null; notes: string | null; stock_status: string;
     aliases?: { sku?: string; name?: string }[];
   };
@@ -33,6 +34,9 @@ interface History {
   ledger_total: number;
   in_step: boolean;
   on_order?: OnOrder[];
+  /** Held on the shelf for jobs until their delivery order. */
+  holds?: { project_id: string; project_code: string | null; line_no: number | null;
+            qty: number; delivered: number; outstanding: number; since: string }[];
 }
 interface OnOrder {
   po_id: string; po_number: string; po_status: string; supplier: string | null;
@@ -106,6 +110,12 @@ export default function InventoryItemPage() {
                 item.current_stock < 0 ? "text-red-700" : "")}>
                 {fmtQty(item.current_stock)} <span className="text-sm font-normal muted">{item.uom}</span>
               </div>
+              {!!item.held && (
+                <div className="text-xs tabular-nums">
+                  <span className="text-teal-700">{fmtQty(item.held)} {t("held", "ditahan")}</span>
+                  <span className="muted"> · {fmtQty(item.free ?? 0)} {t("free", "bebas")}</span>
+                </div>
+              )}
             </div>
             {item.unit_cost != null && (
               <div>
@@ -135,6 +145,44 @@ export default function InventoryItemPage() {
       {/* Ordered and not on the shelf yet. Not stock: it joins the count when
           it is received. A PO received or closed under what it ordered says
           how much never came. */}
+      {/* Held for jobs: on the shelf, but promised until their delivery
+          order takes it out. */}
+      {(q.data.holds ?? []).length > 0 && (
+        <div className="card overflow-hidden">
+          <div className="px-5 py-3 border-b border-ink-100 font-semibold">
+            {t("Held for jobs — until their delivery order", "Ditahan untuk proyek — sampai surat jalannya")}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-ink-50/60">
+                <tr>
+                  <th className="th">{t("Project", "Proyek")}</th>
+                  <th className="th text-right">{t("Taken", "Diambil")}</th>
+                  <th className="th text-right">{t("Delivered", "Terkirim")}</th>
+                  <th className="th text-right">{t("Still held", "Masih ditahan")}</th>
+                  <th className="th">{t("Since", "Sejak")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(q.data.holds ?? []).map((h) => (
+                  <tr key={h.project_id + (h.line_no ?? "")} className="border-t border-ink-100">
+                    <td className="td font-mono text-xs">
+                      <Link to={`/projects/${h.project_id}`} className="text-brand-700 hover:underline">
+                        {h.project_code ?? h.project_id.slice(0, 8)}
+                      </Link>
+                    </td>
+                    <td className="td text-right tabular-nums">{fmtQty(h.qty)}</td>
+                    <td className="td text-right tabular-nums">{fmtQty(h.delivered)}</td>
+                    <td className="td text-right tabular-nums font-semibold text-teal-700">{fmtQty(h.outstanding)}</td>
+                    <td className="td muted">{new Date(h.since).toLocaleDateString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {(q.data.on_order ?? []).length > 0 && (
         <div className="card overflow-hidden">
           <div className="px-5 py-3 border-b border-ink-100 font-semibold">

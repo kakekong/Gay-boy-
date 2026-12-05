@@ -29,7 +29,7 @@ from app.models.employee import Employee  # noqa: F401
 from app.models.commission import CommissionClaim  # noqa: F401
 from app.models.finance import Invoice, LedgerEntry, Payment  # noqa: F401
 from app.models.import_run import ImportedRecord, ImportRun  # noqa: F401
-from app.models.inventory import InventoryItem, InventoryMovement  # noqa: F401
+from app.models.inventory import InventoryItem, InventoryMovement, StockAllocation  # noqa: F401
 from app.models.master import PayComponent, TaxType  # noqa: F401
 from app.models.operation import DeliveryOrder, Drawing, Project, WorkOrder  # noqa: F401
 from app.models.payment_claim import PaymentClaim  # noqa: F401

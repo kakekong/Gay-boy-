@@ -526,6 +526,9 @@ async def list_items(
     # received or closed under what they ordered).
     from app.services.stock_sync import on_order
     pending = await on_order(db, [r.id for r in rows]) if rows else {}
+    # Held on the shelf for jobs and not yet delivered (services/stock_use).
+    from app.services.stock_use import held_by_item
+    holds = await held_by_item(db, [r.id for r in rows]) if rows else {}
     out = []
     for r in rows:
         st = _status(r)
@@ -538,6 +541,8 @@ async def list_items(
             # nothing", which is a different lie from "not yours to see".
             **_cost_fields(r, show_cost),
             "current_stock": float(r.current_stock or 0),
+            "held": round(holds.get(r.id, 0.0), 4),
+            "free": round(max(float(r.current_stock or 0) - holds.get(r.id, 0.0), 0.0), 4),
             "reorder_point": float(r.reorder_point or 0),
             "reorder_qty": float(r.reorder_qty or 0),
             "location": r.location, "supplier_hint": r.supplier_hint,
@@ -581,6 +586,51 @@ async def summary(db: AsyncSession = Depends(get_db),
         ) or 0)
     return {"tracked": tracked, "low": low, "out": out_of,
             "needs_attention": low + out_of, "stock_value": value}
+
+
+class AllocationIn(BaseModel):
+    project_id: UUID
+    line_no: int
+    qty: float
+
+
+@router.get("/allocations")
+async def list_allocations(project_id: UUID, db: AsyncSession = Depends(get_db),
+                           _u: User = Depends(get_current_user)):
+    """A job's lines against the shelf: per line, the stock item, what is on
+    hand and free, and what is held for this job (services/stock_use)."""
+    from app.models.operation import Project
+    from app.services.stock_use import view
+    p = await db.get(Project, project_id)
+    if not p:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    out = await view(db, p)
+    out["may_allocate"] = Role(_u.role) in (Role.PURCHASING, Role.DIRECTOR)
+    if not _may_see_cost(_u):
+        for l in out["lines"]:
+            if l["item"]:
+                l["item"].pop("unit_cost", None)
+            if l["allocation"]:
+                l["allocation"].pop("unit_cost", None)
+    return out
+
+
+@router.post("/allocations")
+async def set_allocation_ep(payload: AllocationIn, db: AsyncSession = Depends(get_db),
+                            _u: User = Depends(require(Role.PURCHASING, Role.DIRECTOR))):
+    """Take a job line from stock: hold `qty` of it on the shelf for the job
+    until its delivery order takes it out. 0 lets the hold go."""
+    from app.core.audit import record as audit_record
+    from app.models.operation import Project
+    from app.services.stock_use import set_allocation
+    p = await db.get(Project, payload.project_id)
+    if not p:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    a = await set_allocation(db, p, payload.line_no, payload.qty, _u)
+    await audit_record(db, actor=_u, action="stock_hold", entity="project", entity_id=p.id,
+                       after={"line_no": payload.line_no, "qty": payload.qty})
+    return {"ok": True, "allocation_id": str(a.id) if a else None,
+            "status": a.status if a else "none"}
 
 
 @router.get("/categories")
@@ -759,15 +809,33 @@ async def item_history(item_id: UUID,
     out.reverse()                           # newest first on the page
     from app.services.stock_sync import on_order
     pending = (await on_order(db, [r.id])).get(r.id, [])
+    # Held for jobs: what is on the shelf but already promised.
+    from app.models.inventory import StockAllocation
+    from app.models.operation import Project
+    from app.services.stock_use import outstanding
+    hold_rows = (await db.scalars(select(StockAllocation).where(
+        StockAllocation.item_id == r.id, StockAllocation.status == "held")
+        .order_by(StockAllocation.created_at.asc()))).all()
+    hprojs = {p.id: p for p in (await db.scalars(select(Project).where(
+        Project.id.in_({h.project_id for h in hold_rows}))))} if hold_rows else {}
+    holds = [{"project_id": str(h.project_id),
+              "project_code": hprojs[h.project_id].code if h.project_id in hprojs else None,
+              "line_no": h.line_no, "qty": float(h.qty or 0),
+              "delivered": float(h.delivered_qty or 0), "outstanding": outstanding(h),
+              "since": h.created_at} for h in hold_rows]
+    held_total = round(sum(h["outstanding"] for h in holds), 4)
     return {
         # Ordered and not yet on the shelf, PO by PO — still to come, or short
         # (received or closed under what was ordered). Not stock: it joins the
         # count only when it is received.
         "on_order": pending,
+        "holds": holds,
         "item": {
             "id": str(r.id), "sku": r.sku, "name": r.name, "category": r.category,
             "uom": r.uom, **_cost_fields(r, show_cost),
             "current_stock": float(r.current_stock or 0),
+            "held": held_total,
+            "free": round(max(float(r.current_stock or 0) - held_total, 0.0), 4),
             "reorder_point": float(r.reorder_point or 0),
             "location": r.location, "supplier_hint": r.supplier_hint,
             "link": r.link, "notes": r.notes, "stock_status": _status(r),

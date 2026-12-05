@@ -870,7 +870,16 @@ async def sync_po_cogs(
             if not await project_fully_paid(db, _U(pid)):
                 paid = False
                 break
-    target = received if paid else {}
+    if paid:
+        # Goods the order brought in beyond what its job needed stay on the
+        # shelf, so their value stays in Persediaan rather than becoming this
+        # job's HPP (services/stock_use) — the job that later uses them books
+        # them then.
+        from app.services.stock_use import kept_in_stock
+        kept = await kept_in_stock(db, po)
+        target = {k: round(max(v - kept.get(k, 0.0), 0.0), 2) for k, v in received.items()}
+    else:
+        target = {}
     booked = ({k: float(v) for k, v in po.cogs_by.items()} if po.cogs_by is not None
               else ({default_key: float(po.cogs_posted)} if po.cogs_posted else {}))
     from zoneinfo import ZoneInfo
@@ -926,7 +935,68 @@ async def sync_project_cogs(db: AsyncSession, project_id, *,
     n = 0
     for po in pos:
         n += bool(await sync_po_cogs(db, po, created_by=created_by))
+    n += bool(await sync_allocation_cogs(db, project_id, created_by=created_by))
     return n
+
+
+async def sync_allocation_cogs(db: AsyncSession, project_id, *,
+                               created_by: UUID | None = None) -> list[dict]:
+    """HPP for what a job took from stock (services/stock_use): what has gone
+    out on its delivery orders, at the stock card's cost when it was taken,
+    out of Persediaan into HPP — under the same rule as the job's bought
+    goods: once the job is paid in full; taken back if it no longer is."""
+    from uuid import UUID as _U
+
+    from app.models.inventory import InventoryItem, StockAllocation
+    from app.services.stock_use import account_key
+    if not project_id:
+        return []
+    pid = project_id if isinstance(project_id, _U) else _U(str(project_id))
+    allocs = (await db.scalars(select(StockAllocation).where(
+        StockAllocation.project_id == pid))).all()
+    if not allocs:
+        return []
+    paid = await project_fully_paid(db, pid)
+    from zoneinfo import ZoneInfo
+
+    from app.core.config import settings
+    today = datetime.now(ZoneInfo(settings.TIMEZONE or "Asia/Jakarta")).date()
+    moves: list[dict] = []
+    for a in allocs:
+        item = await db.get(InventoryItem, a.item_id)
+        key = await account_key(db, item)
+        want = 0.0
+        if paid and a.status != "released" and a.unit_cost is not None:
+            want = round(float(a.delivered_qty or 0) * float(a.unit_cost), 2)
+        booked = {k: float(v) for k, v in (a.cogs_by or {}).items()}
+        target = {key: want} if want else {}
+        for k in sorted(set(target) | set(booked)):
+            delta = round(target.get(k, 0.0) - booked.get(k, 0.0), 2)
+            if abs(delta) < 0.005:
+                continue
+            inv_no, _, cogs_no = k.partition("|")
+            inv_no = await _usable(db, inv_no, None)
+            cogs_no = await _usable(db, cogs_no, None)
+            if not inv_no or not cogs_no:
+                target[k] = booked.get(k, 0.0)
+                continue
+            why = "job paid" if delta > 0 else "taken back"
+            name = item.name if item else "stock"
+            for acc_no, sign, role in ((cogs_no, 1, "cogs"), (inv_no, -1, "inventory")):
+                m = await _bump(db, acc_no, sign * delta)
+                if not m:
+                    continue
+                await journal_post(
+                    db, entry_date=today, account_no=m["account_no"],
+                    account_type=m["account_type"], account_name=m["name"],
+                    amount=m["delta"], source_type="stock_allocation_cogs", source_id=a.id,
+                    source_ref=(item.sku if item else None),
+                    memo=f"Cost of {name} taken from stock — {why} ({role})",
+                    created_by=created_by,
+                )
+                moves.append({**m, "role": role})
+        a.cogs_by = {k: round(v, 2) for k, v in target.items() if abs(v) >= 0.005}
+    return moves
 
 
 async def resync_all_cogs(db: AsyncSession) -> dict:

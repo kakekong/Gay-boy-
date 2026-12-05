@@ -958,6 +958,17 @@ async def ensure_schema() -> None:
                 "INSERT INTO data_fixes (key) VALUES ('hpp_on_paid_projects')"))
             await db.commit()
             print(f"HPP re-based on paid jobs: {res}")
+        # Goods a supplier PO brought in beyond what its job needed stay in
+        # stock and in Persediaan rather than being expensed with that job
+        # (services/stock_use): bring every PO's HPP to that rule once.
+        if not await db.scalar(text(
+                "SELECT 1 FROM data_fixes WHERE key = 'hpp_leftover_kept_in_stock'")):
+            from app.services.ledger import resync_all_cogs
+            res = await resync_all_cogs(db)
+            await db.execute(text(
+                "INSERT INTO data_fixes (key) VALUES ('hpp_leftover_kept_in_stock')"))
+            await db.commit()
+            print(f"HPP: leftover kept in stock: {res}")
         # 720101 became the computed Laba/Rugi Tahun Berjalan: the exchange
         # differences posted to it move to 7200-04, where they go from now on.
         if not await db.scalar(text(

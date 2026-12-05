@@ -196,3 +196,35 @@ class InventoryMovement(Base, UUIDPK, TimestampMixin):
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
     notes: Mapped[str | None] = mapped_column(Text)
+
+
+class StockAllocation(Base, UUIDPK, TimestampMixin):
+    """Stock on the shelf held for a job.
+
+    Purchasing takes a project line from stock instead of buying it: the
+    quantity is held for that job — other jobs see only what is left free —
+    until the job's delivery order takes it out. Then it is delivered, and
+    its cost is the job's HPP (services/stock_use)."""
+
+    __tablename__ = "stock_allocations"
+
+    item_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    project_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False, index=True)
+    # The price-request line it stands for.
+    line_no: Mapped[int | None] = mapped_column()
+    qty: Mapped[float] = mapped_column(Numeric(18, 4), default=0, nullable=False)
+    delivered_qty: Mapped[float] = mapped_column(Numeric(18, 4), default=0, nullable=False)
+    # Rupiah per unit when it was taken — the stock card's cost then.
+    unit_cost: Mapped[float | None] = mapped_column(Numeric(18, 2))
+    # held | delivered | released
+    status: Mapped[str] = mapped_column(String(16), default="held", nullable=False, index=True)
+    # The delivery orders that took it out: {"DO-2026-0001": 3}.
+    deliveries: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    # HPP on the books for it, per stock/HPP account pair: {"110401|5101": 300000}.
+    cogs_by: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    created_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

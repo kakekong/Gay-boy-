@@ -212,8 +212,10 @@ ROLES: dict[str, dict[str, list]] = {
                    "Keuangan membayar pemasok: sebesar yang keluar dari bank — untuk order valas, jumlah valasnya dengan kurs yang dibayar bank.", auto=True, where=SUP_PAY)],
     },
     "cogs": {
-        "up": [L("Every invoice on the job is paid: the cost of what was received on its purchasing POs moves here from Persediaan. Goods received after that come straight here.",
-                 "Semua faktur pada job lunas: biaya barang yang diterima dari PO pembelian pindah ke sini dari Persediaan. Barang yang diterima sesudahnya langsung ke sini.", auto=True, where=PAYMENTS),
+        "up": [L("Every invoice on the job is paid: the cost of what was received on its purchasing POs for the job moves here from Persediaan — what a PO brought in beyond the job's need stays in stock. Goods received after that come straight here.",
+                 "Semua faktur pada job lunas: biaya barang yang diterima dari PO pembelian untuk job itu pindah ke sini dari Persediaan — kelebihan dari kebutuhan job tetap di stok. Barang yang diterima sesudahnya langsung ke sini.", auto=True, where=PAYMENTS),
+               L("Every invoice on the job is paid: what the job took from stock and has delivered moves here from Persediaan, at the stock card's cost when it was taken.",
+                 "Semua faktur pada job lunas: barang yang diambil job dari stok dan sudah dikirim pindah ke sini dari Persediaan, dengan harga kartu stok saat diambil.", auto=True, where=PAYMENTS),
                L("A foreign supplier on a paid job is paid at a higher rate than the PO's estimate: the difference is cost.",
                  "Pemasok valas pada job yang lunas dibayar dengan kurs lebih tinggi dari perkiraan PO: selisihnya menjadi biaya.", auto=True, where=SUP_PAY)],
         "down": [L("A payment on the job is reversed (no longer fully paid), or the PO is cancelled: the cost goes back to Persediaan.",

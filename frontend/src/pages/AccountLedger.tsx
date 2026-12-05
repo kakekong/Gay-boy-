@@ -62,6 +62,7 @@ const LABEL_ID: Record<string, string> = {
   "Goods received": "Penerimaan barang",
   "Supplier payment": "Pembayaran pemasok",
   "PO cost (HPP)": "HPP dari PO",
+  "Stock cost (HPP)": "HPP dari stok",
   "Quotation won": "Penawaran menang",
   "Customer payment": "Pembayaran pelanggan",
   "Payroll": "Penggajian",

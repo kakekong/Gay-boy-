@@ -323,7 +323,8 @@ def _pr_edit_rule(pr: PriceRequest, user: User) -> tuple[bool, str | None]:
     return False, "Only sales, a manager or the director can update the price request."
 
 
-def _supplier_po_lines(pr: PriceRequest, spos) -> tuple[list[dict], dict[int, float], dict[int, float]]:
+def _supplier_po_lines(pr: PriceRequest, spos,
+                       from_stock: dict[int, float] | None = None) -> tuple[list[dict], dict[int, float], dict[int, float]]:
     """The supplier POs against what each request line needs: the lines that
     differ (quantity, unit, cost per unit in rupiah, or not ordered); for
     each line whose cost differs, what the POs really pay per unit; and for
@@ -365,6 +366,13 @@ def _supplier_po_lines(pr: PriceRequest, spos) -> tuple[list[dict], dict[int, fl
                 paid[no] = None
             else:
                 paid[no] = paid.get(no, 0) + _num(it.get("qty")) * float(unit) * rate
+    # What purchasing took from stock for the job counts as covered: it isn't
+    # bought, so no supplier PO carries it (services/stock_use).
+    bought = dict(ordered)
+    for no, q in (from_stock or {}).items():
+        no = pr_alias.get(int(no), int(no))
+        if no in need and q > 0:
+            ordered[no] = ordered.get(no, 0) + q
     lines: list[dict] = []
     cost_to: dict[int, float] = {}
     qty_to: dict[int, float] = {}
@@ -383,8 +391,8 @@ def _supplier_po_lines(pr: PriceRequest, spos) -> tuple[list[dict], dict[int, fl
         # The cost the order card carries against what the supplier PO
         # really pays per unit. Seen by purchasing and management only —
         # this check is never built for anyone else.
-        if v.get("cost") is not None and paid.get(no) is not None and ordered[no] > 0:
-            per_unit = round(paid[no] / ordered[no], 2)
+        if v.get("cost") is not None and paid.get(no) is not None and bought.get(no, 0) > 0:
+            per_unit = round(paid[no] / bought[no], 2)
             if abs(per_unit - v["cost"]) >= 1:
                 fields.append({"field": "cost", "left": v["cost"], "right": per_unit})
                 for each in v.get("split", [no]):
@@ -393,6 +401,15 @@ def _supplier_po_lines(pr: PriceRequest, spos) -> tuple[list[dict], dict[int, fl
             lines.append({"line_no": no, "change": "differs",
                           "description": v["description"], "fields": fields})
     return lines, cost_to, qty_to
+
+
+async def _from_stock(db: AsyncSession, pr) -> dict[int, float]:
+    """{request line: quantity its jobs took from stock}."""
+    from app.models.operation import Project
+    from app.services.stock_use import from_stock_by_line
+    jobs = list((await db.scalars(select(Project.id).where(
+        Project.price_request_id == pr.id))).all())
+    return await from_stock_by_line(db, jobs)
 
 
 # ── The report ───────────────────────────────────────────────────────────────
@@ -476,7 +493,8 @@ async def report(db: AsyncSession, chain: dict, user: User) -> dict:
             })
 
         if chain["supplier_pos"]:
-            lines, cost_to, qty_to = _supplier_po_lines(pr, chain["supplier_pos"])
+            lines, cost_to, qty_to = _supplier_po_lines(pr, chain["supplier_pos"],
+                                                        await _from_stock(db, pr))
             may_cost = role in (Role.PURCHASING, Role.DIRECTOR)
             checks.append({
                 "key": "supplier_po_qty", "left": _doc("price_request", pr),
@@ -638,7 +656,8 @@ async def fix(db: AsyncSession, chain: dict, user: User, check_key: str, action:
             raise FixRefused("What a line costs is purchasing's and the director's to change.")
         if pr is None or not chain["supplier_pos"]:
             raise FixRefused("No supplier PO on this order.")
-        _lines, cost_to, qty_to = _supplier_po_lines(pr, chain["supplier_pos"])
+        _lines, cost_to, qty_to = _supplier_po_lines(pr, chain["supplier_pos"],
+                                                     await _from_stock(db, pr))
         if not cost_to and not qty_to:
             raise FixRefused("The order already matches the supplier POs.")
         pos = f"supplier PO{'s' if len(chain['supplier_pos']) > 1 else ''}"

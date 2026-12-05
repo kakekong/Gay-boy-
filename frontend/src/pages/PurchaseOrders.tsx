@@ -460,7 +460,9 @@ function NewPOModal({
       prefillItems.map((_, i) => i)
         .filter((i) => !(prefillItems[i].ordered_on ?? []).length
           // Not on the customer's PO: offered, but not ticked.
-          && prefillItems[i].customer_ordered !== false),
+          && prefillItems[i].customer_ordered !== false
+          // Covered by stock: nothing left to buy.
+          && !prefillItems[i].covered_by_stock),
     ));
   }, [prKey, linkedPR, prefillItems]);
 
