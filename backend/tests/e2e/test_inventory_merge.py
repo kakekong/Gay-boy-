@@ -95,7 +95,8 @@ async def main():
     r = await sug(q=KEEP)
     check("a SKU typed exactly comes first", r and r[0]["sku"] == KEEP, str(r)[:200])
     check("...and the suggestion carries what fills the line",
-          r and {"sku", "name", "category", "uom", "current_stock"} <= set(r[0]))
+          r and {"sku", "name", "category", "uom"} <= set(r[0]))
+    check("...but not how many we have — sales isn't told", r and "current_stock" not in r[0])
     check("one letter suggests nothing yet", await sug(q="b") == [])
 
     print("\n── many parts sharing their first letters ──")

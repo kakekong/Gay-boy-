@@ -224,6 +224,7 @@ def _set_cost(it: dict, amount, basis, currency, rate) -> float:
     report reads. Rupiah needs no rate."""
     qty = float(it.get("qty") or 0)
     unit = _to_unit(amount, basis, qty)
+    was = it.get("cost_price")
     cur = (currency or "IDR").strip().upper()
     if cur not in COST_CURRENCIES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
@@ -242,6 +243,12 @@ def _set_cost(it: dict, amount, basis, currency, rate) -> float:
         it["cost_original"] = round(unit, 6)
         it["cost_price"] = round(unit * r, 2)
     it["cost_basis"] = basis or "unit"
+    # A line costed from our stock card, now given another cost by hand: the
+    # stock card is no longer where its cost came from.
+    if it.get("cost_from_stock") and (was is None or abs(float(was) - float(it["cost_price"])) >= 0.01):
+        it.pop("cost_from_stock", None)
+        if it.get("cost_source") == "Stock":
+            it.pop("cost_source", None)
     return it["cost_price"]
 
 
@@ -569,7 +576,7 @@ def _norm_items(items: list[ItemIn], previous: list[dict] | None = None) -> list
         # This rebuilds each row from scratch, so anything not named here is
         # dropped — which used to quietly erase which supplier quote a cost
         # came from the first time anybody edited the request.
-        for k in ("cost_basis", "cost_source", "cost_supplier"):
+        for k in ("cost_basis", "cost_source", "cost_supplier", "cost_from_stock"):
             if old and old.get(k) is not None:
                 row[k] = old[k]
         # A revision that carries a new cost overrides what was carried across;
@@ -1206,6 +1213,9 @@ async def reject_price_request(
         raise HTTPException(status.HTTP_409_CONFLICT, "Already approved")
     pr.status = "rejected"
     pr.decision_notes = payload.notes
+    # Stock purchasing held for this deal goes back on the shelf.
+    from app.services.stock_use import release_pr_holds
+    await release_pr_holds(db, pr.id)
     await audit_record(db, actor=user, action="reject", entity="price_request",
                        entity_id=pr.id, after={"status": "rejected", "notes": payload.notes})
     await db.flush()

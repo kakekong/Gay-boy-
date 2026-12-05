@@ -1174,6 +1174,11 @@ async def _spawn_project(
         "project_id": str(project.id) if project else None,
     })
     await settle_quotation(db, po.quotation_id)
+    if project is not None:
+        # Stock purchasing held on the request moves onto the job.
+        from app.services.stock_use import adopt_pr_holds
+        await db.flush()
+        await adopt_pr_holds(db, project)
     return project
 
 

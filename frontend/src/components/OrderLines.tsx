@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "@/api/client";
+import { useAuthStore } from "@/store/auth";
 import { useT, locale } from "@/store/lang";
 
 interface Line {
@@ -59,10 +60,14 @@ export function OrderLines({ projectId, items }: { projectId: string; items: Lin
   const mayCost = !!meta.data?.may_cost;
   // The shelf against each line: what is on hand and free, and what is held
   // for this job. Purchasing takes a line (or part of it) from stock here.
+  // Sales is not told what we have on the shelf, so it doesn't ask.
+  const isSales = useAuthStore((s) => s.user?.role) === "sales";
   const stock = useQuery({
     queryKey: ["stock-allocations", projectId],
     queryFn: () => api.get("/inventory/allocations", { params: { project_id: projectId } })
       .then((r) => r.data as StockView),
+    enabled: !isSales,
+    retry: false,
   });
   const stockBy = useMemo(() => new Map((stock.data?.lines ?? []).map((l) => [l.line_no, l])), [stock.data]);
   const mayAllocate = !!stock.data?.may_allocate;

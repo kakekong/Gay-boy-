@@ -211,6 +211,28 @@ def _cost_fields(r, show: bool) -> dict:
             "unit_cost_idr": round(idr, 2) if idr is not None else None}
 
 
+# What is on the shelf is purchasing's and management's business: sales quote
+# and promise from the price request, not from the warehouse.
+_STOCK_KEYS = ("current_stock", "held", "free", "on_order", "short", "stock_status",
+               "reorder_point", "reorder_qty", "leftover_stock")
+
+
+def _hides_stock(user: User | None) -> bool:
+    return user is not None and Role(user.role) == Role.SALES
+
+
+def _strip_stock(row: dict, user: User | None) -> dict:
+    if _hides_stock(user):
+        for k in _STOCK_KEYS:
+            row.pop(k, None)
+    return row
+
+
+def _no_stock_for_sales(user: User) -> None:
+    if _hides_stock(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Stock levels are for purchasing and management.")
+
+
 def _may_see_cost(user: User) -> bool:
     """Whether this user may see what stock cost us.
 
@@ -254,7 +276,8 @@ async def code_for(customer_id: UUID, name: str = "", sku: str = "",
 async def suggest(q: str = "", limit: int = Query(20, ge=1, le=200),
                   offset: int = Query(0, ge=0),
                   customer_id: UUID | None = None,
-                  db: AsyncSession = Depends(get_db)):
+                  db: AsyncSession = Depends(get_db),
+                  _u: User = Depends(get_current_user)):
     """Catalogue parts matching what is being typed, best first.
 
     For the price request line: a customer ordering the same part again
@@ -294,10 +317,10 @@ async def suggest(q: str = "", limit: int = Query(20, ge=1, le=200),
                       InventoryItem.id)
         .limit(limit).offset(offset)
     )).all()
-    return {"total": total, "items": [{
+    return {"total": total, "items": [_strip_stock({
         "id": str(r.id), "sku": r.sku, "name": r.name, "category": r.category,
         "uom": r.uom, "link": r.link, "current_stock": float(r.current_stock or 0),
-    } for r in rows]}
+    }, _u) for r in rows]}
 
 
 # ─── Merging duplicates ──────────────────────────────────────────────────────
@@ -554,7 +577,8 @@ async def list_items(
             "short": round(sum(x["outstanding"] for x in lines
                                if x["state"] == "short"), 4),
         })
-    return {"items": out, "total": total, "limit": limit, "offset": offset}
+    return {"items": [_strip_stock(x, _u) for x in out], "total": total,
+            "limit": limit, "offset": offset}
 
 
 @router.get("/summary")
@@ -567,6 +591,7 @@ async def summary(db: AsyncSession = Depends(get_db),
     They are one query each here, and they describe the catalogue rather
     than whichever page happens to be on screen.
     """
+    _no_stock_for_sales(_u)
     active = InventoryItem.is_active.is_(True)
     tracked = await db.scalar(
         select(func.count(InventoryItem.id)).where(active)) or 0
@@ -589,22 +614,40 @@ async def summary(db: AsyncSession = Depends(get_db),
 
 
 class AllocationIn(BaseModel):
-    project_id: UUID
+    # A job, or — before the customer has ordered — a price request.
+    project_id: UUID | None = None
+    price_request_id: UUID | None = None
     line_no: int
     qty: float
 
 
-@router.get("/allocations")
-async def list_allocations(project_id: UUID, db: AsyncSession = Depends(get_db),
-                           _u: User = Depends(get_current_user)):
-    """A job's lines against the shelf: per line, the stock item, what is on
-    hand and free, and what is held for this job (services/stock_use)."""
-    from app.models.operation import Project
-    from app.services.stock_use import view
-    p = await db.get(Project, project_id)
-    if not p:
+async def _pr_or_404(db: AsyncSession, pr_id: UUID):
+    from app.models.price_request import PriceRequest
+    pr = await db.get(PriceRequest, pr_id)
+    if not pr or pr.is_deleted:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
-    out = await view(db, p)
+    return pr
+
+
+@router.get("/allocations")
+async def list_allocations(project_id: UUID | None = None, price_request_id: UUID | None = None,
+                           db: AsyncSession = Depends(get_db),
+                           _u: User = Depends(get_current_user)):
+    """A job's — or a price request's — lines against the shelf: per line,
+    the stock item, what is on hand and free, and what is held for it
+    (services/stock_use)."""
+    _no_stock_for_sales(_u)
+    from app.models.operation import Project
+    from app.services.stock_use import view, view_pr
+    if price_request_id is not None:
+        out = await view_pr(db, await _pr_or_404(db, price_request_id))
+    else:
+        if project_id is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Say which job or price request.")
+        p = await db.get(Project, project_id)
+        if not p:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        out = await view(db, p)
     out["may_allocate"] = Role(_u.role) in (Role.PURCHASING, Role.DIRECTOR)
     if not _may_see_cost(_u):
         for l in out["lines"]:
@@ -622,12 +665,20 @@ async def set_allocation_ep(payload: AllocationIn, db: AsyncSession = Depends(ge
     until its delivery order takes it out. 0 lets the hold go."""
     from app.core.audit import record as audit_record
     from app.models.operation import Project
-    from app.services.stock_use import set_allocation
-    p = await db.get(Project, payload.project_id)
-    if not p:
-        raise HTTPException(status.HTTP_404_NOT_FOUND)
-    a = await set_allocation(db, p, payload.line_no, payload.qty, _u)
-    await audit_record(db, actor=_u, action="stock_hold", entity="project", entity_id=p.id,
+    from app.services.stock_use import set_allocation, set_pr_allocation
+    if payload.project_id is not None:
+        p = await db.get(Project, payload.project_id)
+        if not p:
+            raise HTTPException(status.HTTP_404_NOT_FOUND)
+        a = await set_allocation(db, p, payload.line_no, payload.qty, _u)
+        entity, eid = "project", p.id
+    elif payload.price_request_id is not None:
+        pr = await _pr_or_404(db, payload.price_request_id)
+        a = await set_pr_allocation(db, pr, payload.line_no, payload.qty, _u)
+        entity, eid = "price_request", pr.id
+    else:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Say which job or price request.")
+    await audit_record(db, actor=_u, action="stock_hold", entity=entity, entity_id=eid,
                        after={"line_no": payload.line_no, "qty": payload.qty})
     return {"ok": True, "allocation_id": str(a.id) if a else None,
             "status": a.status if a else "none"}
@@ -652,8 +703,8 @@ async def get_item(item_id: UUID,
     if not r:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     from app.services.stock_sync import on_order
-    pending = (await on_order(db, [r.id])).get(r.id, [])
-    return {
+    pending = (await on_order(db, [r.id])).get(r.id, []) if not _hides_stock(_u) else []
+    return _strip_stock({
         # Ordered and not yet on the shelf, PO by PO: still to come, or
         # short — received or closed under what was ordered.
         "on_order_lines": pending,
@@ -670,7 +721,7 @@ async def get_item(item_id: UUID,
         "notes": r.notes, "is_active": r.is_active,
         "stock_status": _status(r),
         **({"accounts": await _accounts_out(db, r)} if _may_see_cost(_u) else {}),
-    }
+    }, _u)
 
 
 async def _accounts_out(db: AsyncSession, r: InventoryItem | None) -> dict:
@@ -745,6 +796,7 @@ async def list_movements(item_id: UUID,
                          db: AsyncSession = Depends(get_db),
                          _u: User = Depends(get_current_user),
                          limit: int = Query(50, ge=1, le=500)):
+    _no_stock_for_sales(_u)
     rows = (await db.scalars(
         select(InventoryMovement)
         .where(InventoryMovement.item_id == item_id)
@@ -772,6 +824,7 @@ async def item_history(item_id: UUID,
     held after it — and each names the document that caused it, linked where
     that document has a page (a purchase order, a delivery order).
     """
+    _no_stock_for_sales(_u)
     from app.models.operation import DeliveryOrder
     from app.models.purchasing import SupplierPO
 
@@ -817,9 +870,16 @@ async def item_history(item_id: UUID,
         StockAllocation.item_id == r.id, StockAllocation.status == "held")
         .order_by(StockAllocation.created_at.asc()))).all()
     hprojs = {p.id: p for p in (await db.scalars(select(Project).where(
-        Project.id.in_({h.project_id for h in hold_rows}))))} if hold_rows else {}
-    holds = [{"project_id": str(h.project_id),
+        Project.id.in_({h.project_id for h in hold_rows if h.project_id}))))} if hold_rows else {}
+    from app.models.price_request import PriceRequest
+    hprs = {p.id: p for p in (await db.scalars(select(PriceRequest).where(
+        PriceRequest.id.in_({h.price_request_id for h in hold_rows
+                             if h.price_request_id and not h.project_id}))))} if hold_rows else {}
+    holds = [{"project_id": str(h.project_id) if h.project_id else None,
               "project_code": hprojs[h.project_id].code if h.project_id in hprojs else None,
+              "price_request_id": str(h.price_request_id) if h.price_request_id and not h.project_id else None,
+              "price_request_number": hprs[h.price_request_id].number
+              if not h.project_id and h.price_request_id in hprs else None,
               "line_no": h.line_no, "qty": float(h.qty or 0),
               "delivered": float(h.delivered_qty or 0), "outstanding": outstanding(h),
               "since": h.created_at} for h in hold_rows]

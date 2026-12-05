@@ -12,7 +12,8 @@ export interface CatalogueHit {
   category: string | null;
   uom: string | null;
   link: string | null;
-  current_stock: number;
+  /** Left out for sales: stock levels are purchasing's. */
+  current_stock?: number;
 }
 
 /** Bold the typed words inside a suggestion, so it is clear why it matched. */
@@ -174,9 +175,11 @@ export function ProductSuggestInput({
               <span className="flex-1 min-w-0 truncate text-ink-700">
                 <Highlight text={h.name} words={words} />
               </span>
-              <span className="text-[11px] muted shrink-0 tabular-nums">
-                {t("stock", "stok")} {h.current_stock} {h.uom ?? ""}
-              </span>
+              {h.current_stock != null && (
+                <span className="text-[11px] muted shrink-0 tabular-nums">
+                  {t("stock", "stok")} {h.current_stock} {h.uom ?? ""}
+                </span>
+              )}
             </li>
           ))}
           {/* The foot says how much of the match is showing. It sticks to

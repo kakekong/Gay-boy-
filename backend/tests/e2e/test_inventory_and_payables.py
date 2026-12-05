@@ -157,9 +157,9 @@ async def main():
     check("...and the total is in step with them", h.get("in_step") is True, str(h.get("in_step")))
     check("...pricing it in both currencies", h["item"]["cost_currency"] == "CNY"
           and h["item"]["unit_cost_idr"] == 22_000, str(h["item"]))
-    hs = J(await c.get(f"/inventory/{item['id']}/history", headers=s1))
-    check("sales can open the page but not the price",
-          hs.get("item") and hs["item"]["unit_cost"] is None, str(hs.get("item"))[:160])
+    r = await c.get(f"/inventory/{item['id']}/history", headers=s1)
+    check("sales can't open the stock history — sales isn't told what we have",
+          r.status_code == 403, str(r.status_code))
 
     # ══ paying ═══════════════════════════════════════════════════════════
     print("\n── paying the supplier, and paying ahead ──")

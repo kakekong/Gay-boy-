@@ -35,7 +35,9 @@ interface History {
   in_step: boolean;
   on_order?: OnOrder[];
   /** Held on the shelf for jobs until their delivery order. */
-  holds?: { project_id: string; project_code: string | null; line_no: number | null;
+  holds?: { project_id: string | null; project_code: string | null;
+            price_request_id?: string | null; price_request_number?: string | null;
+            line_no: number | null;
             qty: number; delivered: number; outstanding: number; since: string }[];
 }
 interface OnOrder {
@@ -150,13 +152,13 @@ export default function InventoryItemPage() {
       {(q.data.holds ?? []).length > 0 && (
         <div className="card overflow-hidden">
           <div className="px-5 py-3 border-b border-ink-100 font-semibold">
-            {t("Held for jobs — until their delivery order", "Ditahan untuk proyek — sampai surat jalannya")}
+            {t("Held — for a job until its delivery order, or for a price request until the customer orders", "Ditahan — untuk proyek sampai surat jalannya, atau untuk permintaan harga sampai pelanggan memesan")}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-ink-50/60">
                 <tr>
-                  <th className="th">{t("Project", "Proyek")}</th>
+                  <th className="th">{t("For", "Untuk")}</th>
                   <th className="th text-right">{t("Taken", "Diambil")}</th>
                   <th className="th text-right">{t("Delivered", "Terkirim")}</th>
                   <th className="th text-right">{t("Still held", "Masih ditahan")}</th>
@@ -165,11 +167,19 @@ export default function InventoryItemPage() {
               </thead>
               <tbody>
                 {(q.data.holds ?? []).map((h) => (
-                  <tr key={h.project_id + (h.line_no ?? "")} className="border-t border-ink-100">
+                  <tr key={(h.project_id ?? h.price_request_id ?? "") + (h.line_no ?? "")} className="border-t border-ink-100">
                     <td className="td font-mono text-xs">
-                      <Link to={`/projects/${h.project_id}`} className="text-brand-700 hover:underline">
-                        {h.project_code ?? h.project_id.slice(0, 8)}
-                      </Link>
+                      {h.project_id ? (
+                        <Link to={`/projects/${h.project_id}`} className="text-brand-700 hover:underline">
+                          {h.project_code ?? h.project_id.slice(0, 8)}
+                        </Link>
+                      ) : (
+                        <Link to={`/price-requests?open=${h.price_request_id}`} className="text-brand-700 hover:underline"
+                              title={t("Held on the price request — moves onto the job when the customer's PO is approved",
+                                       "Ditahan di permintaan harga — pindah ke proyek saat PO pelanggan disetujui")}>
+                          {h.price_request_number ?? (h.price_request_id ?? "").slice(0, 8)}
+                        </Link>
+                      )}
                     </td>
                     <td className="td text-right tabular-nums">{fmtQty(h.qty)}</td>
                     <td className="td text-right tabular-nums">{fmtQty(h.delivered)}</td>

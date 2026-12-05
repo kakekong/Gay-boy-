@@ -1149,6 +1149,15 @@ async def mark_lost(q_id: UUID, reason: str,
     q.lost_reason = reason
     q.lost_at = datetime.now(UTC)
     q.lost_by = user.id
+    # Stock purchasing held for this deal goes back on the shelf — unless
+    # another quotation on the same request is still in play.
+    if q.price_request_id:
+        still = await db.scalar(select(Quotation.id).where(
+            Quotation.price_request_id == q.price_request_id, Quotation.id != q.id,
+            Quotation.status.not_in(("lost", "cancelled", "superseded"))).limit(1))
+        if still is None:
+            from app.services.stock_use import release_pr_holds
+            await release_pr_holds(db, q.price_request_id)
     await audit_record(db, actor=user, action="lost", entity="quotation",
                        entity_id=q.id, after={"status": "lost", "reason": reason})
     return await _load(q.id, db)

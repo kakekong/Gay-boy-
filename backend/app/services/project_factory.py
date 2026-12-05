@@ -191,5 +191,8 @@ async def ensure_project_for_quotation(
             })
         if po.project_id is None:
             po.project_id = project.id
+        # Stock purchasing held on the request moves onto the job.
+        from app.services.stock_use import adopt_pr_holds
+        await adopt_pr_holds(db, project)
         first = first or project
     return first

@@ -211,9 +211,16 @@ class StockAllocation(Base, UUIDPK, TimestampMixin):
     item_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("inventory_items.id", ondelete="CASCADE"),
         nullable=False, index=True)
-    project_id: Mapped[UUID] = mapped_column(
+    # The job it is held for. Empty while the deal is still a price request:
+    # purchasing took the line from stock when asking suppliers for prices,
+    # before there was a customer PO. The customer's PO approved, the hold
+    # moves onto its project (stock_use.adopt_pr_holds).
+    project_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"),
-        nullable=False, index=True)
+        nullable=True, index=True)
+    price_request_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("price_requests.id", ondelete="CASCADE"),
+        nullable=True, index=True)
     # The price-request line it stands for.
     line_no: Mapped[int | None] = mapped_column()
     qty: Mapped[float] = mapped_column(Numeric(18, 4), default=0, nullable=False)

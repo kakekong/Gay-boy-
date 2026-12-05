@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ModalCloseX } from "@/components/ModalCloseX";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ClipboardList, Send, Truck, PackageCheck, CheckCircle2, ArrowRight,
-  ShoppingCart, Plus, Loader2, Star, AlertCircle, X, Save, ChevronRight,
+  ShoppingCart, Plus, Loader2, Star, AlertCircle, X, Save, ChevronRight, Check, Boxes,
 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "@/api/client";
@@ -838,6 +838,163 @@ function NewSupplierModal({ onClose, onCreated, onError }: {
  */
 interface DraftLine { prId: string; prNumber: string; lineNo: number; description: string; qty: number; uom: string }
 
+// ── From our stock ──────────────────────────────────────────────────────────
+// A price request's lines against the shelf (GET /inventory/allocations?
+// price_request_id=). Before the customer has ordered, a hold is the request's;
+// it moves onto the job when the customer's PO is approved.
+interface PrStockLine {
+  line_no: number; need: number; on_jobs?: number;
+  item: { id: string; sku: string; name: string; uom: string; on_hand: number;
+          held: number; free: number; unit_cost?: number | null } | null;
+  allocation: { id: string; qty: number; delivered: number; outstanding: number;
+                status: string; unit_cost?: number | null } | null;
+}
+interface PrStock {
+  lines: PrStockLine[]; may_allocate: boolean;
+  stage: "request" | "project" | "jobs"; project_code?: string; jobs?: string[];
+}
+const fmtQ = (n: number) => new Intl.NumberFormat("id-ID", { maximumFractionDigits: 3 }).format(n || 0);
+
+/** How much of each "prId:lineNo" comes from our stock. */
+function fromStockMap(prIds: string[], stock: (PrStock | undefined)[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  prIds.forEach((id, i) => {
+    for (const l of stock[i]?.lines ?? []) {
+      const q = (l.allocation?.qty ?? 0) + (l.on_jobs ?? 0);
+      if (q > 0) out[`${id}:${l.line_no}`] = q;
+    }
+  });
+  return out;
+}
+
+function StockSection({ prs, stock, onChanged }: {
+  prs: any[]; stock: (PrStock | undefined)[]; onChanged: () => void;
+}) {
+  const rows = prs.flatMap((p, i) => (stock[i]?.lines ?? [])
+    .filter((l) => l.item)
+    .map((l) => ({ pr: p, st: stock[i]!, l,
+                   it: (p.items ?? []).find((x: any) => x.line_no === l.line_no) })));
+  if (!rows.length) return null;
+  return (
+    <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-3 space-y-2">
+      <div className="flex items-center gap-2">
+        <Boxes size={14} className="text-teal-700" />
+        <span className="text-[10px] uppercase tracking-wider text-teal-800 font-semibold">
+          {t("From our stock", "Dari stok kita")}
+        </span>
+      </div>
+      <div className="text-[11px] muted">
+        {t("Lines we already have on the shelf. Hold some or all of a line and suppliers are asked only for the rest. A line taken wholly from stock is costed at the stock card's price.",
+           "Barang yang sudah ada di gudang. Tahan sebagian atau seluruh baris, supplier hanya ditanya sisanya. Baris yang seluruhnya dari stok diberi harga pokok kartu stok.")}
+      </div>
+      <div className="divide-y divide-teal-100">
+        {rows.map(({ pr, st, l, it }) => (
+          <PrStockRow key={`${pr.id}:${l.line_no}`} pr={pr} st={st} l={l}
+            description={it?.description ?? l.item!.name} uom={it?.uom ?? l.item!.uom}
+            onDone={onChanged} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PrStockRow({ pr, st, l, description, uom, onDone }: {
+  pr: any; st: PrStock; l: PrStockLine; description: string; uom: string; onDone: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [qty, setQty] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const it = l.item!;
+  const a = l.allocation;
+  const u = it.uom || uom || "";
+  const own = a?.outstanding ?? 0;
+  const canTake = Math.min(it.free + own, l.need - (l.on_jobs ?? 0));
+  const held = (a?.qty ?? 0) + (l.on_jobs ?? 0);
+  const save = useMutation({
+    mutationFn: (q: number) => api.post("/inventory/allocations", {
+      price_request_id: pr.id, line_no: l.line_no, qty: q,
+    }),
+    onSuccess: () => { setOpen(false); setErr(null); onDone(); },
+    onError: (e: any) => setErr(e?.response?.data?.errors?.[0]?.message ?? e?.response?.data?.detail
+                                ?? t("That didn't go through.", "Gagal diproses.")),
+  });
+  const severalJobs = st.stage === "jobs" && (st.jobs ?? []).length > 1;
+  return (
+    <div className="py-2 flex items-start gap-3 flex-wrap">
+      <div className="flex-1 min-w-[14rem]">
+        <div className="text-sm">
+          <span className="font-mono text-xs muted">{pr.number}#{l.line_no}</span>{" "}
+          {description}
+        </div>
+        <div className="text-[11px] muted tabular-nums">
+          {t(`needs ${fmtQ(l.need)} ${u}`, `butuh ${fmtQ(l.need)} ${u}`)} ·{" "}
+          {it.on_hand > 0
+            ? t(`${fmtQ(it.free)} free of ${fmtQ(it.on_hand)} on hand`, `${fmtQ(it.free)} bebas dari ${fmtQ(it.on_hand)} di gudang`)
+            : t("none on hand", "stok kosong")}
+          {it.unit_cost != null && <> · {idr(it.unit_cost)}/{u}</>}
+        </div>
+      </div>
+      <div className="text-xs text-right space-y-1">
+        {open ? (
+          <>
+            <div className="flex items-center gap-1 justify-end">
+              <input type="number" min={0} step="any" autoFocus value={qty}
+                onChange={(e) => setQty(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); save.mutate(Number(qty || 0)); } }}
+                aria-label={t("Quantity from stock", "Jumlah dari stok")}
+                className="input py-1 w-20 text-right tabular-nums" />
+              <span className="muted">{u}</span>
+              <button type="button" className="btn-primary py-1 px-2 text-xs" disabled={save.isPending}
+                onClick={() => save.mutate(Number(qty || 0))}>
+                {save.isPending ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+                {t("Hold", "Tahan")}
+              </button>
+              <button type="button" className="btn-ghost py-1 px-2 text-xs"
+                onClick={() => { setOpen(false); setErr(null); }}><X size={12} /></button>
+            </div>
+            <div className="text-[11px] muted">{t(`up to ${fmtQ(Math.max(canTake, 0))} ${u}`, `maks. ${fmtQ(Math.max(canTake, 0))} ${u}`)}</div>
+          </>
+        ) : (
+          <div className="flex items-center gap-2 justify-end flex-wrap">
+            {held > 0 && (
+              <span className="chip bg-teal-100 text-teal-800 text-[11px]">
+                {held + 1e-9 >= l.need
+                  ? t(`all ${fmtQ(held)} ${u} from stock`, `semua ${fmtQ(held)} ${u} dari stok`)
+                  : t(`${fmtQ(held)} ${u} held · ask for ${fmtQ(l.need - held)}`,
+                      `${fmtQ(held)} ${u} ditahan · tanya ${fmtQ(l.need - held)}`)}
+              </span>
+            )}
+            {st.may_allocate && !severalJobs && (canTake > 0 || (a && a.qty > 0)) && (
+              <>
+                {!(a && a.qty > 0) && canTake > 0 && (
+                  <button type="button" className="btn-ghost py-1 px-2 text-xs text-teal-800"
+                    disabled={save.isPending} onClick={() => save.mutate(canTake)}>
+                    {t(`Use ${fmtQ(canTake)}`, `Pakai ${fmtQ(canTake)}`)}
+                  </button>
+                )}
+                <button type="button" className="text-brand-700 hover:underline"
+                  onClick={() => { setQty(String(a?.qty || canTake)); setOpen(true); }}>
+                  {a && a.qty > 0 ? t("Change", "Ubah") : t("Other amount", "Jumlah lain")}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {severalJobs && (
+          <div className="text-[11px] muted max-w-[16rem]">
+            {t(`${pr.number} has jobs ${(st.jobs ?? []).join(", ")} — take stock on the job's order card.`,
+               `${pr.number} punya proyek ${(st.jobs ?? []).join(", ")} — ambil stok di kartu pesanan proyeknya.`)}
+          </div>
+        )}
+        {st.stage === "project" && held > 0 && (
+          <div className="text-[11px] muted">{t(`held for ${st.project_code}`, `ditahan untuk ${st.project_code}`)}</div>
+        )}
+        {err && <div className="text-[11px] text-red-700 max-w-[18rem] text-left">{err}</div>}
+      </div>
+    </div>
+  );
+}
+
 function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
   suppliers: Supplier[];
   onClose: () => void;
@@ -887,12 +1044,29 @@ function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
   });
 
   const chosen = (openPrs.data ?? []).filter((p: any) => prIds.includes(p.id));
+  // What each chosen request has on our shelf, and what is held for it.
+  const qc = useQueryClient();
+  const stockQs = useQueries({
+    queries: chosen.map((p: any) => ({
+      queryKey: ["pr-stock", p.id],
+      queryFn: () => api.get(`/inventory/allocations?price_request_id=${p.id}`).then((r) => r.data as PrStock),
+      retry: false,
+    })),
+  });
+  const stock = stockQs.map((q) => q.data as PrStock | undefined);
+  const fromStock = fromStockMap(chosen.map((p: any) => p.id), stock);
+  const refreshStock = () => qc.invalidateQueries({ queryKey: ["pr-stock"] });
   const allLines: DraftLine[] = chosen.flatMap((p: any) =>
     (p.items ?? []).map((it: any) => ({
       prId: p.id, prNumber: p.number, lineNo: it.line_no,
-      description: it.description, qty: it.qty, uom: it.uom ?? "",
-    })));
+      description: it.description, uom: it.uom ?? "",
+      // Suppliers are asked only for what our stock doesn't cover.
+      qty: Math.max(Number(it.qty || 0) - (fromStock[`${p.id}:${it.line_no}`] ?? 0), 0),
+    })))
+    .filter((l: DraftLine) => l.qty > 1e-9);
   const keyOf = (l: DraftLine) => `${l.prId}:${l.lineNo}`;
+  const allFromStock = prIds.length > 0 && chosen.length > 0 && allLines.length === 0
+    && Object.keys(fromStock).length > 0;
 
   const toggleLine = (sid: string, key: string) =>
     setAssign((cur) => {
@@ -905,9 +1079,9 @@ function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
   // is empty for them and the vendor gets a blank sheet.
   const splitReady = picked.length > 0
     && picked.every((sid) => (assign[sid] ?? []).length > 0);
-  const ready = split
+  const ready = !allFromStock && (split
     ? splitReady
-    : picked.length > 0 && (prIds.length > 0 || lines.some((l) => l.description.trim()));
+    : picked.length > 0 && (prIds.length > 0 || lines.some((l) => l.description.trim())));
 
   const create = useMutation({
     mutationFn: () => {
@@ -1001,6 +1175,17 @@ function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
               )}
             </div>
           </div>
+
+          {/* ── what we already have ── */}
+          {chosen.length > 0 && (
+            <StockSection prs={chosen} stock={stock} onChanged={refreshStock} />
+          )}
+          {allFromStock && (
+            <div className="rounded-lg bg-teal-50 text-teal-900 text-sm px-3 py-2">
+              {t("Everything on these requests comes from our stock — there's nothing to ask a supplier. The lines are costed at the stock card's price; send the request on from its page.",
+                 "Semua baris diambil dari stok — tidak ada yang perlu ditanyakan ke supplier. Harga pokok mengikuti kartu stok; teruskan permintaannya dari halamannya.")}
+            </div>
+          )}
 
           {/* ...or a list typed by hand */}
           {!prIds.length && (
@@ -1126,7 +1311,8 @@ function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
                           <span className="flex-1">
                             <span className="font-mono muted">{l.prNumber}#{l.lineNo}</span>{" "}
                             {l.description}{" "}
-                            <span className="muted">({l.qty} {l.uom})</span>
+                            <span className="muted">({l.qty} {l.uom}
+                              {fromStock[k] ? ` · ${fmtQ(fromStock[k])} ${t("from stock", "dari stok")}` : ""})</span>
                             {takenBy.length > 0 && (
                               <span className="ml-1 text-[10px] text-ink-400">
                                 · {T("also asked of")}{" "}
@@ -1163,10 +1349,15 @@ function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
+            {allFromStock ? (
+              <button type="button" className="btn-primary" onClick={onClose}>
+                <Check size={14} /> {t("Done", "Selesai")}</button>
+            ) : (<>
             <button type="button" className="btn-ghost" onClick={onClose}>{T("Cancel")}</button>
             <button type="submit" className="btn-primary" disabled={!ready || create.isPending}>
               {create.isPending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
               {T("Create requests")}</button>
+            </>)}
           </div>
         </form>
       </div>

@@ -145,11 +145,22 @@ async def view(db: AsyncSession, project) -> dict:
 
 async def set_allocation(db: AsyncSession, project, line_no: int, qty: float, user) -> StockAllocation | None:
     """Take `qty` of a line from stock for this job (0 lets the hold go)."""
-    from app.models.inventory import normalise_uom
     lines = {l["line_no"]: l for l in await job_lines(db, project)}
     l = lines.get(int(line_no))
     if l is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"This job has no line {line_no}.")
+    return await _hold(db, l, qty, user, StockAllocation.project_id == project.id,
+                       {"project_id": project.id})
+
+
+async def _hold(db: AsyncSession, l: dict, qty: float, user, owner, owner_fields: dict
+                ) -> StockAllocation | None:
+    """Set the hold on one line — a job's, or a price request's — to `qty`,
+    after the checks every hold passes: the line names a stock item counted
+    in the line's unit, not below what has gone out, not above what the line
+    needs, not above what is free."""
+    from app.models.inventory import normalise_uom
+    line_no = l["line_no"]
     it = l["item"]
     if it is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
@@ -163,7 +174,7 @@ async def set_allocation(db: AsyncSession, project, line_no: int, qty: float, us
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"The stock of {it.name} is counted in {it.uom}, the line in {l['uom']}.")
     existing = (await db.scalars(select(StockAllocation).where(
-        StockAllocation.project_id == project.id, StockAllocation.line_no == int(line_no),
+        owner, StockAllocation.line_no == int(line_no),
         StockAllocation.item_id == it.id, StockAllocation.status.in_(LIVE)))).first()
     delivered = float(existing.delivered_qty or 0) if existing else 0.0
     if qty + EPS < delivered:
@@ -181,7 +192,7 @@ async def set_allocation(db: AsyncSession, project, line_no: int, qty: float, us
     if existing is None:
         if qty <= EPS:
             return None
-        existing = StockAllocation(item_id=it.id, project_id=project.id, line_no=int(line_no),
+        existing = StockAllocation(item_id=it.id, **owner_fields, line_no=int(line_no),
                                    qty=qty, delivered_qty=0, unit_cost=_unit_cost_idr(it),
                                    status="held", deliveries={}, cogs_by={},
                                    created_by=user.id if user else None)
@@ -195,6 +206,216 @@ async def set_allocation(db: AsyncSession, project, line_no: int, qty: float, us
             existing.status = "delivered" if qty - delivered <= EPS and delivered > 0 else "held"
     await db.flush()
     return existing
+
+
+# ── held before there is a job: on the price request ─────────────────────────
+#
+# Purchasing can take a line from stock while asking suppliers for prices —
+# before the customer has ordered. The hold is the price request's then
+# (project_id empty). When the customer's PO is approved and its project
+# opens, the hold moves onto that project; if the quotation is lost or the
+# request rejected, it is let go.
+
+def _pr_owner(pr_id):
+    return (StockAllocation.price_request_id == pr_id) & StockAllocation.project_id.is_(None)
+
+
+async def pr_projects(db: AsyncSession, pr_id) -> list:
+    """The live jobs opened from this price request."""
+    from app.models.operation import Project
+    return list((await db.scalars(select(Project).where(
+        Project.price_request_id == pr_id,
+        Project.status.not_in(("cancelled",))).order_by(Project.created_at.asc()))).all())
+
+
+async def pr_lines(db: AsyncSession, pr) -> list[dict]:
+    """The request's lines at the request's quantities, with the stock item
+    each names."""
+    from app.services.stock_sync import ItemIndex
+    idx = ItemIndex((await db.scalars(select(InventoryItem))).all())
+    out = []
+    for it in (pr.items or []):
+        if not isinstance(it, dict) or it.get("line_no") is None:
+            continue
+        out.append({"line_no": int(it["line_no"]), "description": it.get("description"),
+                    "uom": it.get("uom"), "need": float(it.get("qty") or 0),
+                    "item": idx.find(it.get("sku"), it.get("description"))})
+    return out
+
+
+async def from_stock_for_pr(db: AsyncSession, pr_id) -> dict[int, float]:
+    """{request line: quantity from stock} — held on the request itself, plus
+    what its jobs took."""
+    out: dict[int, float] = defaultdict(float)
+    for a in (await db.scalars(select(StockAllocation).where(
+            _pr_owner(pr_id), StockAllocation.status.in_(LIVE)))).all():
+        if a.line_no is not None:
+            out[int(a.line_no)] += float(a.qty or 0)
+    jobs = [p.id for p in await pr_projects(db, pr_id)]
+    for k, v in (await from_stock_by_line(db, jobs)).items():
+        out[k] += v
+    return dict(out)
+
+
+async def from_stock_for_prs(db: AsyncSession, pr_ids) -> dict[tuple[str, int], float]:
+    """{(request id, line): quantity from stock} over several requests."""
+    out: dict[tuple[str, int], float] = {}
+    for pid in {str(p) for p in pr_ids if p}:
+        for no, q in (await from_stock_for_pr(db, UUID(pid))).items():
+            out[(pid, no)] = q
+    return out
+
+
+async def view_pr(db: AsyncSession, pr) -> dict:
+    """Per request line: the stock item, what is on hand and free, and what
+    is from stock for this deal. Once the deal has one job, its holds are the
+    ones shown — set on its order card or here, it is the same hold."""
+    jobs = await pr_projects(db, pr.id)
+    if len(jobs) == 1:
+        out = await view(db, jobs[0])
+        out.update(stage="project", project_id=str(jobs[0].id), project_code=jobs[0].code)
+        return out
+    lines = await pr_lines(db, pr)
+    items = [l["item"] for l in lines if l["item"] is not None]
+    held = await held_by_item(db, [i.id for i in items])
+    mine = {(a.line_no, a.item_id): a for a in (await db.scalars(select(StockAllocation).where(
+        _pr_owner(pr.id), StockAllocation.status.in_(LIVE)))).all()}
+    taken = await from_stock_by_line(db, [j.id for j in jobs])
+    out = []
+    for l in lines:
+        it = l["item"]
+        row = {"line_no": l["line_no"], "need": l["need"], "item": None, "allocation": None,
+               "on_jobs": round(taken.get(l["line_no"], 0.0), 4)}
+        if it is not None:
+            on_hand = float(it.current_stock or 0)
+            a = mine.get((l["line_no"], it.id))
+            row["item"] = {"id": str(it.id), "sku": it.sku, "name": it.name, "uom": it.uom,
+                           "on_hand": on_hand, "held": round(held.get(it.id, 0.0), 4),
+                           "free": round(max(on_hand - held.get(it.id, 0.0), 0.0), 4),
+                           "unit_cost": _unit_cost_idr(it)}
+            if a:
+                row["allocation"] = {"id": str(a.id), "qty": float(a.qty or 0),
+                                     "delivered": 0.0, "outstanding": outstanding(a),
+                                     "status": a.status,
+                                     "unit_cost": float(a.unit_cost) if a.unit_cost is not None else None}
+        out.append(row)
+    return {"lines": out, "stage": "jobs" if jobs else "request",
+            "jobs": [j.code for j in jobs]}
+
+
+async def set_pr_allocation(db: AsyncSession, pr, line_no: int, qty: float, user) -> StockAllocation | None:
+    """Take `qty` of a request line from stock (0 lets the hold go).
+
+    Before the customer has ordered, the hold is the request's. With one job
+    open from it, it is that job's — the same as taking it on the order card.
+    With several, each job's card says which job it is for."""
+    jobs = await pr_projects(db, pr.id)
+    if len(jobs) == 1:
+        return await set_allocation(db, jobs[0], line_no, qty, user)
+    if jobs:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{pr.number} has {len(jobs)} jobs ({', '.join(j.code for j in jobs)}). "
+                            "Take the stock on the order card of the job it is for.")
+    if pr.status in ("rejected", "draft") or getattr(pr, "is_deleted", False):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{pr.number} is {pr.status} — there is no deal to hold stock for.")
+    lines = {l["line_no"]: l for l in await pr_lines(db, pr)}
+    l = lines.get(int(line_no))
+    if l is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{pr.number} has no line {line_no}.")
+    a = await _hold(db, l, qty, user, _pr_owner(pr.id), {"price_request_id": pr.id})
+    await _stock_cost(db, pr, l, a)
+    return a
+
+
+async def _stock_cost(db: AsyncSession, pr, l: dict, a: StockAllocation | None) -> None:
+    """A line wholly from stock costs what the stock card says: that is its
+    cost on the request, so purchasing has nothing to type. Only while the
+    request is still being costed — a cost the director has seen is changed
+    through a revision, not here. Partly from stock, the supplier's price
+    stands. Letting the hold go takes back a cost it filled in."""
+    if pr.status != "pending_purchasing":
+        return
+    whole = a is not None and a.status in LIVE and float(a.qty or 0) + EPS >= l["need"] > 0
+    items = [dict(it) for it in (pr.items or [])]
+    changed = False
+    for it in items:
+        if it.get("line_no") is None or int(it["line_no"]) != l["line_no"]:
+            continue
+        if whole and a.unit_cost is not None:
+            it["cost_price"] = float(a.unit_cost)
+            it["cost_basis"] = "unit"
+            for k in ("cost_currency", "cost_fx_rate", "cost_original", "cost_supplier"):
+                it.pop(k, None)
+            it["cost_source"] = "Stock"
+            it["cost_from_stock"] = l["item"].sku if l["item"] is not None else True
+            changed = True
+        elif not whole and it.get("cost_from_stock"):
+            for k in ("cost_price", "cost_basis", "cost_source", "cost_from_stock"):
+                it.pop(k, None)
+            changed = True
+    if not changed:
+        return
+    pr.items = items
+    await db.flush()
+    from app.services.quotation_sync import sync_from_price_request
+    await sync_from_price_request(db, pr, None)
+
+
+async def adopt_pr_holds(db: AsyncSession, project) -> None:
+    """The customer's PO is approved and its job opens: the request's holds
+    become the job's, as much of each as the job's PO needs. What is over
+    stays on the request, for a later PO of the same deal."""
+    pr = await _project_pr(db, project)
+    if pr is None:
+        return
+    holds = [a for a in (await db.scalars(select(StockAllocation).where(
+        _pr_owner(pr.id), StockAllocation.status == "held")
+        .order_by(StockAllocation.created_at.asc()))).all()]
+    if not holds:
+        return
+    need = {l["line_no"]: l["need"] for l in await job_lines(db, project)}
+    taken = await from_stock_by_line(db, [project.id])
+    for a in holds:
+        no = int(a.line_no) if a.line_no is not None else None
+        room = max(need.get(no, 0.0) - taken.get(no, 0.0), 0.0) if no is not None else 0.0
+        move = min(outstanding(a), room)
+        if move <= EPS:
+            continue
+        taken[no] = taken.get(no, 0.0) + move
+        mine = (await db.scalars(select(StockAllocation).where(
+            StockAllocation.project_id == project.id, StockAllocation.line_no == no,
+            StockAllocation.item_id == a.item_id, StockAllocation.status.in_(LIVE)))).first()
+        if mine is None and move + EPS >= float(a.qty or 0):
+            a.project_id = project.id               # the whole hold moves
+            continue
+        if mine is not None:
+            mine.qty = round(float(mine.qty or 0) + move, 4)
+            mine.status = "held"
+        else:
+            db.add(StockAllocation(item_id=a.item_id, project_id=project.id,
+                                   price_request_id=pr.id, line_no=no, qty=move,
+                                   delivered_qty=0, unit_cost=a.unit_cost, status="held",
+                                   deliveries={}, cogs_by={}, created_by=a.created_by))
+        a.qty = round(float(a.qty or 0) - move, 4)
+        if a.qty <= EPS:
+            a.status = "released"
+            a.released_at = datetime.now(UTC)
+    await db.flush()
+
+
+async def release_pr_holds(db: AsyncSession, pr_id) -> int:
+    """The deal is off: what was held on the request goes back on the shelf
+    for anyone. Holds already on a job are the job's business."""
+    n = 0
+    for a in (await db.scalars(select(StockAllocation).where(
+            _pr_owner(pr_id), StockAllocation.status == "held"))).all():
+        a.status = "released"
+        a.released_at = datetime.now(UTC)
+        n += 1
+    if n:
+        await db.flush()
+    return n
 
 
 async def consume_for_delivery(db: AsyncSession, do) -> None:

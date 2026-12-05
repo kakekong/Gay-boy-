@@ -847,6 +847,12 @@ COLUMN_MIGRATIONS: list[str] = [
     # ── Batch POs: what has been ordered of a quotation ─────────────────
     "ALTER TABLE quotations ADD COLUMN IF NOT EXISTS ordered_total NUMERIC(18,2) NOT NULL DEFAULT 0",
     "UPDATE quotations SET ordered_total = total WHERE status = 'won' AND ordered_total = 0",
+    # ── Stock held for a price request, before it has a project ─────────
+    "ALTER TABLE stock_allocations ALTER COLUMN project_id DROP NOT NULL",
+    "ALTER TABLE stock_allocations ADD COLUMN IF NOT EXISTS price_request_id UUID "
+    "REFERENCES price_requests(id) ON DELETE CASCADE",
+    "CREATE INDEX IF NOT EXISTS ix_stock_allocations_price_request_id "
+    "ON stock_allocations (price_request_id)",
 ]
 
 

@@ -105,7 +105,7 @@ export function InventoryMergePanel({ onClose }: { onClose: () => void }) {
   const [manKeepText, setManKeepText] = useState("");
   const [manDupText, setManDupText] = useState("");
   const toRow = (h: CatalogueHit): Row => ({ id: h.id, sku: h.sku, name: h.name,
-    category: h.category, uom: h.uom ?? "", current_stock: h.current_stock, movements: 0 });
+    category: h.category, uom: h.uom ?? "", current_stock: h.current_stock ?? 0, movements: 0 });
   const addManual = () => {
     if (!manKeep || !manDup || manKeep.id === manDup.id) return;
     const used = new Set((groups ?? []).flatMap((g) => g.items.map((x) => x.id)));

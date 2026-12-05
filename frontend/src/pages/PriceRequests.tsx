@@ -564,8 +564,11 @@ function CreateForm({
                   <Check size={12} />
                   <span>
                     {t("From the catalogue", "Dari katalog")} · SKU{" "}
-                    <span className="font-mono">{it._picked.sku}</span> ·{" "}
-                    {t("in stock", "stok")} {it._picked.stock} {it._picked.uom ?? ""}
+                    <span className="font-mono">{it._picked.sku}</span>
+                    {/* Stock only for those allowed to see it; sales get none. */}
+                    {it._picked.stock != null && (
+                      <> · {t("in stock", "stok")} {it._picked.stock} {it._picked.uom ?? ""}</>
+                    )}
                   </span>
                   <button type="button" className="text-ink-500 hover:underline"
                     onClick={() => setItems((arr) => arr.map((x, idx) => {
@@ -967,6 +970,13 @@ function PriceRequestDetail({ id, role, onBack }: { id: string; role: string; on
               : basis === "total"
                 ? `${idr(unit)} ${t("/unit", "/satuan")}`
                 : `= ${idr(total)} ${t("total", "total")}`}
+          </span>
+        )}
+        {kind === "cost" && it.cost_source === "Stock" && amount == null && (
+          <span className="chip bg-teal-50 text-teal-800 text-[10px]"
+                title={t("The whole line comes from our stock, so its cost is the stock card's.",
+                         "Seluruh baris diambil dari stok, jadi harga pokoknya mengikuti kartu stok.")}>
+            {t("from stock", "dari stok")}
           </span>
         )}
       </div>

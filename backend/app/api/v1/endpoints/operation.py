@@ -3159,7 +3159,9 @@ async def receiving_lines(
                 # What the shelf currently credits to this order for the part.
                 "counted_in": contribution.get(item.id) if item else None,
                 "last_received": last_by_line.get(idx),
-                "stock_now": float(item.current_stock or 0) if item else None,
+                # Stock levels are purchasing's and management's, not sales'.
+                "stock_now": (float(item.current_stock or 0) if item else None)
+                             if user.role != "sales" else None,
             })
         out.append({
             "po_id": str(po.id), "number": po.number, "status": po.status,

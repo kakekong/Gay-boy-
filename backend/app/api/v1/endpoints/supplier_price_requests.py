@@ -268,6 +268,8 @@ async def _decorate(db: AsyncSession, rows: list[SupplierPriceRequest]) -> list[
     prs = {p.id: p for p in (await db.scalars(
         select(PriceRequest).where(PriceRequest.id.in_(pr_ids)))).all()} if pr_ids else {}
 
+    from app.services.stock_use import from_stock_for_prs
+    stock = await from_stock_for_prs(db, prs.keys())
     out = []
     for r in rows:
         sources = []
@@ -284,7 +286,7 @@ async def _decorate(db: AsyncSession, rows: list[SupplierPriceRequest]) -> list[
                                     x for x in lines if x is not None)})
         out.append(_out(r, sups.get(r.supplier_id),
                         prs.get(r.price_request_id) if r.price_request_id else None,
-                        sources, _source_drift(r, prs, await _is_whole(db, r, prs))))
+                        sources, _source_drift(r, prs, await _is_whole(db, r, prs), stock)))
     return out
 
 
@@ -407,8 +409,23 @@ def _bind(spr: SupplierPriceRequest, prs: dict[UUID, PriceRequest]) -> tuple[lis
     return out, claimed
 
 
-def _wanted_qty(origin: dict, extras: list[dict]) -> float:
-    return float(origin.get("qty") or 0) + sum(float(x.get("qty") or 0) for x in extras)
+def _wanted_qty(origin: dict, extras: list[dict], pr=None, stock: dict | None = None) -> float:
+    """What a supplier is asked for: the customer line (and any split lines
+    riding on it), less what purchasing takes from our own stock."""
+    want = float(origin.get("qty") or 0) + sum(float(x.get("qty") or 0) for x in extras)
+    if pr is not None and stock:
+        for x in [origin, *extras]:
+            if x.get("line_no") is not None:
+                want -= float(stock.get((str(pr.id), int(x["line_no"])), 0.0))
+    return round(max(want, 0.0), 4)
+
+
+def _all_from_stock(pr, it: dict, stock: dict | None) -> bool:
+    """Is this customer line wholly covered by our own stock?"""
+    if not stock or it.get("line_no") is None:
+        return False
+    got = float(stock.get((str(pr.id), int(it["line_no"])), 0.0))
+    return got > 0 and got + 1e-9 >= float(it.get("qty") or 0)
 
 
 def _held(spr: SupplierPriceRequest) -> set[tuple[str, int]]:
@@ -477,7 +494,8 @@ async def _is_whole(db: AsyncSession, spr: SupplierPriceRequest,
 
 def _source_drift(spr: SupplierPriceRequest,
                   prs: dict[UUID, PriceRequest],
-                  whole: bool = False) -> list[dict]:
+                  whole: bool = False,
+                  stock: dict | None = None) -> list[dict]:
     """Where this request's lines no longer match the ones they were copied
     from. Read-only — it reports, it does not touch anything.
 
@@ -512,7 +530,7 @@ def _source_drift(spr: SupplierPriceRequest,
         fields = []
         for k in ("description", "qty", "uom"):
             if k == "qty":
-                was, now = float(it.get(k) or 0), _wanted_qty(origin, extras)
+                was, now = float(it.get(k) or 0), _wanted_qty(origin, extras, _pr, stock)
             else:
                 was, now = (it.get(k) or ""), (origin.get(k) or "")
             if was != now:
@@ -544,6 +562,8 @@ def _source_drift(spr: SupplierPriceRequest,
                     continue
                 if (str(pr.id), int(it.get("line_no") or 0)) in held:
                     continue
+                if _all_from_stock(pr, it, stock):
+                    continue            # nothing to buy: it comes from our stock
                 out.append({"line_no": None, "change": "added",
                             "source_line_no": it.get("line_no"),
                             "description": it.get("description"),
@@ -682,6 +702,11 @@ async def create_requests(
     # their PO left out isn't sent to suppliers unless it is picked by name.
     from app.services.ordered_lines import is_ordered, ordered_line_nos
     ordered = {pid: await ordered_line_nos(db, pid) for pid in scope_ids}
+    # What purchasing takes from our own stock is not asked of a supplier: a
+    # line wholly from stock is left off, one partly from stock asks for the
+    # rest (services/stock_use).
+    from app.services.stock_use import from_stock_for_prs
+    stock = await from_stock_for_prs(db, scope_ids)
 
     def lines_for(refs: list[LineRef]) -> list[dict]:
         """Resolve line references into copied lines, renumbered 1..n."""
@@ -705,7 +730,14 @@ async def create_requests(
                     status.HTTP_400_BAD_REQUEST,
                     f"{pr.number} has no line {ref.line_no}.",
                 )
-            out.append(_copy_line(pr, it, len(out) + 1))
+            if _all_from_stock(pr, it, stock):
+                continue
+            row = _copy_line(pr, it, len(out) + 1)
+            row["qty"] = _wanted_qty(it, [], pr, stock)
+            took = float(stock.get((str(pr.id), int(it.get("line_no") or 0)), 0.0))
+            if took > 0:
+                row["from_stock"] = took
+            out.append(row)
         return out
 
     # Work out the (supplier, lines) pairs this call creates.
@@ -724,7 +756,8 @@ async def create_requests(
             picked = lines_for(a.lines)
             if not picked:
                 raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                                    "An assignment needs at least one line")
+                                    "An assignment needs at least one line"
+                                    + (" that isn't coming from our stock" if a.lines else ""))
             for sid in sups:
                 plan.append((sid, [dict(x) for x in picked]))
     elif payload.supplier_ids:
@@ -736,7 +769,8 @@ async def create_requests(
             if not picked:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
-                    "Those price requests have no lines to ask about")
+                    "Those price requests have no lines to ask about"
+                    + (" — everything comes from our stock" if stock else ""))
         else:
             if not payload.items:
                 raise HTTPException(
@@ -1034,6 +1068,8 @@ async def refresh_from_source(
     want_new = (payload.add_new_lines if payload and payload.add_new_lines is not None
                 else covers_all)
 
+    from app.services.stock_use import from_stock_for_prs
+    stock = await from_stock_for_prs(db, prs.keys())
     updated: list[dict] = []
     orphaned: list[dict] = []
     items: list[dict] = []
@@ -1058,7 +1094,7 @@ async def refresh_from_source(
             fields = []
             for k in ("description", "qty", "uom"):
                 if k == "qty":
-                    was, now = float(row.get(k) or 0), _wanted_qty(origin, extras)
+                    was, now = float(row.get(k) or 0), _wanted_qty(origin, extras, _pr, stock)
                 else:
                     was, now = (row.get(k) or ""), (origin.get(k) or "")
                 if was != now:
@@ -1086,7 +1122,10 @@ async def refresh_from_source(
                 # Not on the customer's PO: not added to a supplier's request.
                 if not is_ordered(it.get("line_no"), ordered):
                     continue
+                if _all_from_stock(pr, it, stock):
+                    continue            # it comes from our stock
                 row = _copy_line(pr, it, next_no)
+                row["qty"] = _wanted_qty(it, [], pr, stock)
                 items.append(row)
                 added.append({"line_no": next_no,
                               "description": row.get("description"),
@@ -1374,6 +1413,7 @@ async def apply_to_price_request(
                 it["cost_price"] = price
                 it["cost_basis"] = "unit"
                 it["cost_source"] = spr.number
+                it.pop("cost_from_stock", None)
                 _mark_cost_currency(it, *money_by[int(it.get("line_no") or 0)], orig.get(int(it.get("line_no") or 0)))
                 it["cost_supplier"] = supplier.name if supplier else None
                 touched += 1
@@ -1420,6 +1460,7 @@ async def apply_to_price_request(
             # reads its lines, not this table. On a split job the lines
             # legitimately name different suppliers, which is the point.
             it["cost_source"] = spr.number
+            it.pop("cost_from_stock", None)
             _mark_cost_currency(it, *money_by[int(it.get("line_no") or 0)], orig.get(int(it.get("line_no") or 0)))
             it["cost_supplier"] = supplier.name if supplier else None
             touched += 1
@@ -1625,6 +1666,7 @@ async def change_currency(
                 it["cost_price"] = price
                 it["cost_basis"] = "unit"
                 it["cost_source"] = spr.number
+                it.pop("cost_from_stock", None)
                 _mark_cost_currency(it, currency, rate, orig.get(int(it.get("line_no") or 0)))
                 touched += 1
             pr.items = items
@@ -1897,6 +1939,9 @@ async def coverage_for_price_request(
         select(Supplier).where(
             Supplier.id.in_({r.supplier_id for r in rows}))))} if rows else {}
 
+    from app.services.stock_use import from_stock_for_pr
+    # Sales is not told what we have on the shelf.
+    stock = {} if Role(_u.role) == Role.SALES else await from_stock_for_pr(db, pr.id)
     lines = []
     for it in (pr.items or []):
         no = int(it.get("line_no") or 0)
@@ -1932,6 +1977,8 @@ async def coverage_for_price_request(
             "cost_price": it.get("cost_price"),
             "cost_source": it.get("cost_source"),
             "cost_supplier": it.get("cost_supplier"),
+            # Taken from our own stock — not asked of anybody.
+            "from_stock": round(stock.get(no, 0.0), 4),
             "asked": asked,
             "is_asked": bool(asked),
             "is_quoted": any(a["quoted_price"] is not None for a in asked),

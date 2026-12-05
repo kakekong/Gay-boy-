@@ -404,12 +404,10 @@ def _supplier_po_lines(pr: PriceRequest, spos,
 
 
 async def _from_stock(db: AsyncSession, pr) -> dict[int, float]:
-    """{request line: quantity its jobs took from stock}."""
-    from app.models.operation import Project
-    from app.services.stock_use import from_stock_by_line
-    jobs = list((await db.scalars(select(Project.id).where(
-        Project.price_request_id == pr.id))).all())
-    return await from_stock_by_line(db, jobs)
+    """{request line: quantity from stock} — held on the request, or taken by
+    its jobs."""
+    from app.services.stock_use import from_stock_for_pr
+    return await from_stock_for_pr(db, pr.id)
 
 
 # ── The report ───────────────────────────────────────────────────────────────
@@ -476,8 +474,9 @@ async def report(db: AsyncSession, chain: dict, user: User) -> dict:
 
     if pr is not None and _sees_buy(role):
         from app.api.v1.endpoints.supplier_price_requests import _source_drift
+        _stk = {(str(pr.id), k): v for k, v in (await _from_stock(db, pr)).items()}
         for spr in chain["supplier_requests"]:
-            drift = _source_drift(spr, {pr.id: pr})
+            drift = _source_drift(spr, {pr.id: pr}, stock=_stk)
             lines = [{"line_no": d.get("line_no"), "change": "differs" if d["change"] == "differs"
                       else "only_right", "description": d.get("description"),
                       "fields": [{"field": f["field"], "left": f["on_source"],

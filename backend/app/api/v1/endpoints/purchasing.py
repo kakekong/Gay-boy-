@@ -619,11 +619,9 @@ async def po_prefill(
     _ordered = set(_mine) if _mine is not None else await ordered_line_nos(db, pr.id)
     # What purchasing took from stock for the job: only the rest is bought
     # (services/stock_use).
-    from app.models.operation import Project as _Proj
-    from app.services.stock_use import from_stock_by_line
-    _jobs = [project.id] if project is not None else list((await db.scalars(
-        select(_Proj.id).where(_Proj.price_request_id == pr.id))).all())
-    _stock = await from_stock_by_line(db, _jobs)
+    from app.services.stock_use import from_stock_by_line, from_stock_for_pr
+    _stock = (await from_stock_by_line(db, [project.id]) if project is not None
+              else await from_stock_for_pr(db, pr.id))
     items, total, uncosted = [], 0.0, 0
     for it in (pr.items or []):
         qty = float(it.get("qty") or 0)
