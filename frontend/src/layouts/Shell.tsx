@@ -9,7 +9,7 @@ import {
   Bell, Menu, X, Factory, CalendarDays, BookOpen, Wallet, Package,
   MessageCircle, AtSign, HelpCircle, Target, Shield, ScrollText, Clock, UserCog, Map, Truck,
   Receipt, ClipboardList, Eye, Tag, Sun, Moon, ChevronLeft, Trash2, CheckCheck,
-  Upload, Landmark, Building2, Percent,
+  Upload, Landmark, Building2, Percent, BadgePercent,
   type LucideIcon,
 } from "lucide-react";
 import clsx from "clsx";
@@ -79,6 +79,8 @@ const NAV_GROUPS: { label: string; label_id: string; items: NavItem[] }[] = [
       { to: "/finance/reports", label: "Financial reports", label_id: "Laporan keuangan", icon: BarChart3,
         roles: ["finance", "admin", "manager", "director"] },
       { to: "/finance/sales-detail", label: "Sales by customer", label_id: "Penjualan per pelanggan", icon: BarChart3,
+        roles: ["finance", "manager", "director"] },
+      { to: "/finance/commissions", label: "Commissions", label_id: "Komisi", icon: BadgePercent,
         roles: ["finance", "manager", "director"] },
       { to: "/finance/payment-verification", label: "Payment verification", label_id: "Verifikasi pembayaran", icon: Banknote,
         roles: ["admin", "finance", "manager", "director"],
@@ -298,6 +300,7 @@ export const ROLE_PAGE_ALLOWLIST: Record<string, string[]> = {
     "/finance/payment-verification",
     "/finance/reports",
     "/finance/sales-detail",  // Rincian Penjualan Bersih Barang per Pelanggan
+    "/finance/commissions",   // every rep's commission, and the amounts finance sets
     "/finance",
     // Finance approves DP customer POs + issues the DP invoice from the
     // PO detail page, and issues final invoices from the project page —

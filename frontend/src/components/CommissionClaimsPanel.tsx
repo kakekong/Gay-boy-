@@ -16,6 +16,8 @@ interface Claim {
   basis_note?: string | null; basis_set_by_name?: string | null;
   created_at?: string; decided_at?: string | null; paid_at?: string | null;
   decision_notes?: string | null; notes?: string | null;
+  /** Set by finance rather than basis × rate — and why. */
+  amount_set?: boolean; amount_note?: string | null;
 }
 
 const errText = (e: any, fb: string) =>
@@ -66,6 +68,7 @@ export function CommissionClaimsPanel() {
   const done = (text: string) => {
     setMsg({ kind: "ok", text });
     qc.invalidateQueries({ queryKey: ["commission-claims-finance"] });
+    qc.invalidateQueries({ queryKey: ["commission-board"] });
     qc.invalidateQueries({ queryKey: ["nav-badges"] });
   };
   const invoicedOf = (c: Claim) => Number(c.invoiced_basis ?? c.basis_amount ?? 0);
@@ -93,7 +96,8 @@ export function CommissionClaimsPanel() {
   });
   const reject = useMutation({
     mutationFn: (v: { id: string; notes: string }) => api.post(`/commissions/${v.id}/reject`, { notes: v.notes }),
-    onSuccess: () => done(t("Rejected.", "Ditolak.")),
+    onSuccess: () => done(t("Rejected. To let them claim the right figure, set the amount on the job under Every job.",
+                            "Ditolak. Agar sales bisa mengklaim angka yang benar, tetapkan jumlahnya pada pekerjaan di Semua pekerjaan.")),
     onError: (e) => setMsg({ kind: "err", text: errText(e, t("Couldn't reject it.", "Gagal menolak.")) }),
   });
   const pay = useMutation({
@@ -114,6 +118,8 @@ export function CommissionClaimsPanel() {
 
   // What the commission comes to with the figures on screen.
   const preview = (c: Claim) => {
+    // An amount finance set stands until the figures on screen change it.
+    if (c.amount_set && realOf(c) == null && !rate[c.id]) return Number(c.amount);
     const basis = realOf(c) ?? invoicedOf(c);
     const r = rate[c.id] ? Number(rate[c.id]) : c.rate_pct;
     return Math.round(basis * r) / 100;
@@ -234,11 +240,13 @@ export function CommissionClaimsPanel() {
                   </td>
                   <td className="td text-right tabular-nums font-medium">
                     {money(c.status === "pending" || correcting === c.id ? preview(c) : c.amount, "IDR")}
+                    {c.amount_set && c.amount_note && (
+                      <span className="block text-[11px] text-teal-800 max-w-[14rem] ml-auto">{t("set", "ditetapkan")}: {c.amount_note}</span>)}
                     {(() => {
                       // What it was before the figures on screen: the invoice at
                       // the stated rate (pending), or the agreed amount (correcting).
                       if (c.status !== "pending" && correcting !== c.id) return null;
-                      const was = c.status === "pending" ? Math.round(invoicedOf(c) * c.rate_pct) / 100 : c.amount;
+                      const was = c.status === "pending" && !c.amount_set ? Math.round(invoicedOf(c) * c.rate_pct) / 100 : c.amount;
                       return Math.abs(was - preview(c)) > 0.005
                         ? <span className="block text-[11px] muted line-through">{money(was, "IDR")}</span> : null;
                     })()}

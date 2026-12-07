@@ -853,6 +853,10 @@ COLUMN_MIGRATIONS: list[str] = [
     "REFERENCES price_requests(id) ON DELETE CASCADE",
     "CREATE INDEX IF NOT EXISTS ix_stock_allocations_price_request_id "
     "ON stock_allocations (price_request_id)",
+    # ── Commission amount set by finance ────────────────────────────────
+    "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_note TEXT",
+    "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_set_by UUID",
+    "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_set_at TIMESTAMPTZ",
 ]
 
 

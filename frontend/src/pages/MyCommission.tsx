@@ -41,6 +41,8 @@ interface Claimable {
   collected: number;
   /** What commission is worked out on: billed before PPN, after discount. */
   basis: number;
+  /** Finance set the amount on this job (after refusing a claim, say) — and why. */
+  amount_set?: boolean; amount_note?: string | null;
   invoices: number;
   rate_pct: number;
   amount: number;
@@ -293,6 +295,10 @@ export default function MyCommissionPage() {
                     <td className="td text-right tabular-nums text-ink-500">{pct(row.rate_pct)}</td>
                     <td className="td text-right tabular-nums font-semibold text-ink-900">
                       {idr(row.amount)}
+                      {row.amount_set && row.amount_note && (
+                        <span className="block text-[11px] font-normal text-teal-800 max-w-[16rem] ml-auto">
+                          {t("set by finance", "ditetapkan keuangan")}: {row.amount_note}</span>
+                      )}
                     </td>
                     <td className="td text-right">
                       <button
@@ -434,6 +440,12 @@ export default function MyCommissionPage() {
                              `${claiming.invoices} faktur`)} />
               <Line label={t("Baseline rate", "Persentase dasar")}
                     value={pct(claiming.rate_pct)} />
+              {claiming.amount_set && (
+                <div className="flex items-start justify-between gap-4 px-3.5 py-2.5 bg-teal-50 text-teal-900 text-xs">
+                  <span className="font-semibold shrink-0">{t("Set by finance", "Ditetapkan keuangan")}</span>
+                  <span className="text-right">{claiming.amount_note}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-4 px-3.5 py-3 bg-accent-50 border-l-2 border-accent-500">
                 <span className="text-xs font-semibold text-accent-700">
                   {t("You are claiming", "Anda mengklaim")}

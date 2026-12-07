@@ -32,6 +32,7 @@ from app.core.permissions import Role, require, require_min
 from app.models.commission import (
     DEFAULT_RATE_PCT,
     LIVE_STATUSES,
+    CommissionAmount,
     CommissionClaim,
 )
 from app.models.crm import Customer
@@ -39,8 +40,10 @@ from app.models.operation import Project
 from app.models.user import User
 from app.services.commission import (
     claim_out,
+    claimable_amount,
     claims_for_projects,
     collected_for_projects,
+    set_amounts_for_projects,
 )
 
 # Staff only — portal (customer/supplier) logins never reach this.
@@ -78,6 +81,15 @@ class DecisionIn(BaseModel):
     # approval; left out, commission is on the invoiced figure as before.
     basis_amount: float | None = None
     basis_note: str | None = None
+    # Or the commission itself, in rupiah — finance's figure instead of
+    # basis × rate, with the reason in `amount_note`.
+    amount: float | None = None
+    amount_note: str | None = None
+
+
+class AmountIn(BaseModel):
+    amount: float
+    note: str
 
 
 class BasisIn(BaseModel):
@@ -202,6 +214,7 @@ async def commission_summary(
 
     money = await collected_for_projects(db, ids) if ids else {}
     live = await claims_for_projects(db, ids) if ids else {}
+    fixed = await set_amounts_for_projects(db, ids) if ids else {}
 
     # Claimable: settled in full, and nothing live standing on it. A refused
     # claim is not live, so its job comes back here — which is what makes
@@ -222,7 +235,8 @@ async def commission_summary(
             "basis": basis,
             "invoices": m.get("invoices", 0),
             "rate_pct": DEFAULT_RATE_PCT,
-            "amount": round(basis * DEFAULT_RATE_PCT / 100.0, 2),
+            # The amount finance set on the job, if it did — with its reason.
+            **claimable_amount(basis, fixed.get(pid)),
         })
     claimable.sort(key=lambda r: r["amount"], reverse=True)
 
@@ -342,9 +356,11 @@ async def file_claim(
             .replace(",", "."),
         )
 
-    # Commission is on the sale, not the tax: subtotal less discount.
+    # Commission is on the sale, not the tax: subtotal less discount —
+    # unless finance has set the job's amount (after refusing a claim, say).
     basis = float(money.get("basis") or 0)
     rate = DEFAULT_RATE_PCT
+    fixed = (await set_amounts_for_projects(db, [project.id])).get(project.id)
     claim = CommissionClaim(
         project_id=project.id,
         beneficiary_id=beneficiary,
@@ -352,7 +368,10 @@ async def file_claim(
         status="pending",
         rate_pct=rate,
         basis_amount=basis,
-        amount=round(basis * rate / 100.0, 2),
+        amount=round(float(fixed.amount), 2) if fixed else round(basis * rate / 100.0, 2),
+        amount_note=fixed.note if fixed else None,
+        amount_set_by=fixed.set_by if fixed else None,
+        amount_set_at=fixed.set_at if fixed else None,
         notes=(payload.notes or "").strip() or None,
     )
     db.add(claim)
@@ -408,7 +427,18 @@ async def approve_claim(
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
                                 "A commission rate is a percentage above zero.")
         c.rate_pct = payload.rate_pct
-    c.amount = round(float(c.basis_amount or 0) * float(c.rate_pct or 0) / 100.0, 2)
+    if payload.amount is not None:
+        # Finance's own figure, with its reason — kept on the job too, so a
+        # later claim on it says the same.
+        await _put_amount(db, c.project_id, payload.amount, payload.amount_note, me)
+        c.amount = round(float(payload.amount), 2)
+        c.amount_note = (payload.amount_note or "").strip()
+        c.amount_set_by, c.amount_set_at = me.id, datetime.now(UTC)
+    elif c.amount_note and payload.rate_pct is None and payload.basis_amount is None:
+        pass                                  # the amount finance set stands
+    else:
+        c.amount = round(float(c.basis_amount or 0) * float(c.rate_pct or 0) / 100.0, 2)
+        c.amount_note = c.amount_set_by = c.amount_set_at = None
     c.status = "approved"
     c.decided_by = me.id
     c.decided_at = datetime.now(UTC)
@@ -448,6 +478,130 @@ async def correct_basis(
                        after={"claim_id": str(c.id), "basis_amount": float(c.basis_amount),
                               "amount": float(c.amount), "basis_note": c.basis_note})
     return await _serialize(db, c)
+
+
+async def _put_amount(db: AsyncSession, project_id, amount: float, note: str | None, me) -> CommissionAmount:
+    amount = round(float(amount or 0), 2)
+    if amount <= 0:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "A commission amount is more than zero — to pay nothing, reject the claim.")
+    why = (note or "").strip()
+    if not why:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "Say why the commission is this amount — the rep sees it.")
+    row = await db.scalar(select(CommissionAmount).where(CommissionAmount.project_id == project_id))
+    if row is None:
+        row = CommissionAmount(project_id=project_id, amount=amount, note=why)
+        db.add(row)
+    row.amount, row.note, row.set_by, row.set_at = amount, why, me.id, datetime.now(UTC)
+    await db.flush()
+    return row
+
+
+@router.put("/amounts/{project_id}")
+async def set_amount(project_id: UUID, payload: AmountIn, db: AsyncSession = Depends(get_db),
+                     me: User = Depends(_DECIDER)):
+    """Set the commission to be claimed on a job — after refusing a claim on
+    the wrong figure, or before anybody claims. A pending claim takes it at
+    once; the next claim on the job is filed at it. An approved claim is
+    corrected by the director; a paid one is booked and stays."""
+    project = await db.get(Project, project_id)
+    if not project or project.is_deleted:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Project not found")
+    live = (await claims_for_projects(db, [project_id])).get(project_id)
+    if live is not None and live.status in ("approved", "paid"):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"The claim on {project.code} is already {live.status} at "
+                            f"Rp {float(live.amount):,.0f}.".replace(",", ".")
+                            + (" The director can still correct it before it is paid."
+                               if live.status == "approved" else ""))
+    before = (await set_amounts_for_projects(db, [project_id])).get(project_id)
+    was = float(before.amount) if before else None
+    row = await _put_amount(db, project_id, payload.amount, payload.note, me)
+    if live is not None:                       # pending: it takes the figure now
+        live.amount = row.amount
+        live.amount_note, live.amount_set_by, live.amount_set_at = row.note, me.id, row.set_at
+    await audit_record(db, actor=me, action="set_commission_amount", entity="project",
+                       entity_id=project_id, before={"amount": was},
+                       after={"amount": float(row.amount), "note": row.note,
+                              "pending_claim": str(live.id) if live else None})
+    return {"project_id": str(project_id), "amount": float(row.amount), "note": row.note,
+            "pending_claim_updated": live is not None}
+
+
+@router.delete("/amounts/{project_id}")
+async def clear_amount(project_id: UUID, db: AsyncSession = Depends(get_db),
+                       me: User = Depends(_DECIDER)):
+    """Back to basis × rate. A pending claim is worked out again."""
+    row = await db.scalar(select(CommissionAmount).where(CommissionAmount.project_id == project_id))
+    if row is None:
+        return {"ok": True, "cleared": False}
+    live = (await claims_for_projects(db, [project_id])).get(project_id)
+    if live is not None and live.status in ("approved", "paid"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"The claim is already {live.status}.")
+    if live is not None:
+        live.amount = round(float(live.basis_amount or 0) * float(live.rate_pct or 0) / 100.0, 2)
+        live.amount_note = live.amount_set_by = live.amount_set_at = None
+    await db.delete(row)
+    await audit_record(db, actor=me, action="clear_commission_amount", entity="project",
+                       entity_id=project_id, before={"amount": float(row.amount), "note": row.note})
+    return {"ok": True, "cleared": True}
+
+
+@router.get("/board")
+async def commission_board(db: AsyncSession = Depends(get_db),
+                           me: User = Depends(require(Role.FINANCE, Role.DIRECTOR, Role.MANAGER))):
+    """Finance's commission page: every rep's jobs — what each has collected,
+    the commission it comes to (worked out, or as finance set it), and where
+    its claim stands."""
+    rows = (await db.execute(
+        select(Project, Customer, User)
+        .join(Customer, Project.customer_id == Customer.id)
+        .join(User, Customer.sales_pic_id == User.id)
+        .where(Project.is_deleted.is_(False))
+        .order_by(Project.created_at.desc())
+    )).all()
+    ids = [p.id for p, _, _ in rows]
+    money = await collected_for_projects(db, ids)
+    live = await claims_for_projects(db, ids)
+    fixed = await set_amounts_for_projects(db, ids)
+    last = {}
+    if ids:
+        for c in (await db.scalars(select(CommissionClaim).where(
+                CommissionClaim.project_id.in_(ids)).order_by(CommissionClaim.created_at.asc()))).all():
+            last[c.project_id] = c
+    setters = {u.id: u.full_name for u in (await db.scalars(select(User).where(
+        User.id.in_({f.set_by for f in fixed.values() if f.set_by}))))} if fixed else {}
+    out = []
+    for p, cust, rep_user in rows:
+        m = money.get(p.id) or {}
+        claim = live.get(p.id) or last.get(p.id)
+        f = fixed.get(p.id)
+        due = claimable_amount(float(m.get("basis") or 0), f)
+        if claim is not None and claim.status in LIVE_STATUSES:
+            state = claim.status
+        elif claim is not None and claim.status == "rejected":
+            state = "rejected"
+        elif m.get("paid_in_full"):
+            state = "claimable"
+        elif m.get("invoices"):
+            state = "awaiting_payment"
+        else:
+            state = "not_invoiced"
+        out.append({
+            "project_id": str(p.id), "project_code": p.code, "project_status": p.status,
+            "customer_name": cust.company_name,
+            "rep_id": str(rep_user.id), "rep_name": rep_user.full_name,
+            "invoiced": float(m.get("invoiced") or 0), "collected": float(m.get("collected") or 0),
+            "basis": float(m.get("basis") or 0), "paid_in_full": bool(m.get("paid_in_full")),
+            "computed": due["computed"], "amount": due["amount"],
+            "amount_set": due["amount_set"], "amount_note": due["amount_note"],
+            "amount_set_by": setters.get(f.set_by) if f else None,
+            "amount_set_at": f.set_at if f else None,
+            "state": state,
+            "claim": claim_out(claim),
+        })
+    return {"rate_pct": DEFAULT_RATE_PCT, "jobs": out}
 
 
 @router.post("/{claim_id}/reject")

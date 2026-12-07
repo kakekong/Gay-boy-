@@ -27,6 +27,7 @@ const AssetDetailPage      = lazy(() => import("@/pages/AssetDetail"));
 const BudgetsPage          = lazy(() => import("@/pages/Budgets"));
 const ReportCataloguePage  = lazy(() => import("@/pages/ReportCatalogue"));
 const SalesDetailPage = lazy(() => import("@/pages/SalesDetail"));
+const FinanceCommissionsPage = lazy(() => import("@/pages/FinanceCommissions"));
 const RecentLedgersPage    = lazy(() => import("@/pages/RecentLedgers"));
 const EmployeesPage        = lazy(() => import("@/pages/Employees"));
 const EmployeeDetailPage   = lazy(() => import("@/pages/EmployeeDetail"));
@@ -308,6 +309,12 @@ function MainApp() {
           <Route path="/finance/sales-detail" element={
             <RequireRole roles={["finance", "manager", "director"]}>
               <SalesDetailPage />
+            </RequireRole>} />
+          {/* Commissions: every rep's jobs, the claims queue, and the amount
+              finance sets on a job. Pay, so finance and management only. */}
+          <Route path="/finance/commissions" element={
+            <RequireRole roles={["finance", "manager", "director"]}>
+              <FinanceCommissionsPage />
             </RequireRole>} />
           <Route path="/kpi" element={<RequireRole roles={["director"]}><KpiPage /></RequireRole>} />
           <Route path="/executive" element={<ExecutivePage />} />

@@ -74,8 +74,34 @@ class CommissionClaim(Base, UUIDPK, TimestampMixin):
     basis_note: Mapped[str | None] = mapped_column(Text)
     basis_set_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     basis_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When finance set the amount itself (CommissionAmount, or at approval):
+    # why, by whom and when. Empty means the amount is basis × rate.
+    amount_note: Mapped[str | None] = mapped_column(Text)
+    amount_set_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    amount_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str | None] = mapped_column(Text)
     decision_notes: Mapped[str | None] = mapped_column(Text)
     decided_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CommissionAmount(Base, UUIDPK, TimestampMixin):
+    """The commission finance has set for a job, instead of basis × rate.
+
+    Finance rejects a claim because its amount is wrong — and the rep can
+    only claim what the system works out, so the same wrong figure came back
+    on every new claim. Finance sets the right amount here, with the reason;
+    a pending claim takes it at once, and the next claim on the job is filed
+    at it. Cleared, the job goes back to basis × rate."""
+
+    __tablename__ = "commission_amounts"
+
+    project_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    amount: Mapped[float] = mapped_column(Numeric(18, 2), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False)
+    set_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

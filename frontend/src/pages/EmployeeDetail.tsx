@@ -868,8 +868,10 @@ function CommissionCell({ c, busy, onClaim }: {
   return (
     <button type="button" className="btn-ghost text-xs text-emerald-700"
             disabled={busy} onClick={onClaim}
-            title={t("The customer has paid in full — claim your commission",
-                     "Pelanggan sudah membayar lunas — klaim komisi Anda")}>
+            title={(c as any).amount_set && (c as any).amount_note
+              ? t(`Set by finance: ${(c as any).amount_note}`, `Ditetapkan keuangan: ${(c as any).amount_note}`)
+              : t("The customer has paid in full — claim your commission",
+                  "Pelanggan sudah membayar lunas — klaim komisi Anda")}>
       <BadgeCheck size={13} />
       {t(`Claim ${idr(c.amount)}`, `Klaim ${idr(c.amount)}`)}
     </button>

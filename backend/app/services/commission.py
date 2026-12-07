@@ -16,7 +16,9 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.commission import CommissionClaim, LIVE_STATUSES
+from app.models.commission import (
+    DEFAULT_RATE_PCT, CommissionAmount, CommissionClaim, LIVE_STATUSES,
+)
 from app.models.finance import Invoice, Payment
 
 
@@ -119,9 +121,31 @@ def claim_out(c: CommissionClaim | None) -> dict | None:
         "basis_adjusted": (c.invoiced_basis is not None
                            and abs(float(c.invoiced_basis) - float(c.basis_amount or 0)) > 0.005),
         "amount": float(c.amount or 0),
+        # Set by finance rather than basis × rate — and why.
+        "amount_set": bool(c.amount_note),
+        "amount_note": c.amount_note,
         "notes": c.notes,
         "decision_notes": c.decision_notes,
         "decided_at": c.decided_at,
         "paid_at": c.paid_at,
         "created_at": c.created_at,
     }
+
+
+async def set_amounts_for_projects(db: AsyncSession, project_ids: list[UUID]) -> dict:
+    """{project_id: CommissionAmount} — the jobs finance has set an amount on."""
+    if not project_ids:
+        return {}
+    rows = (await db.scalars(select(CommissionAmount).where(
+        CommissionAmount.project_id.in_(project_ids)))).all()
+    return {r.project_id: r for r in rows}
+
+
+def claimable_amount(basis: float, set_amount) -> dict:
+    """What a job's commission is to be claimed at: the amount finance set,
+    else basis × the standard rate."""
+    if set_amount is not None:
+        return {"amount": round(float(set_amount.amount), 2), "amount_set": True,
+                "amount_note": set_amount.note, "computed": round(basis * DEFAULT_RATE_PCT / 100.0, 2)}
+    a = round(basis * DEFAULT_RATE_PCT / 100.0, 2)
+    return {"amount": a, "amount_set": False, "amount_note": None, "computed": a}

@@ -10,7 +10,6 @@ import { api } from "@/api/client";
 import { money } from "@/lib/money";
 import { FilePreviewModal } from "@/components/FilePreviewModal";
 import { FinanceCheckPanel } from "@/components/FinanceCheckPanel";
-import { CommissionClaimsPanel } from "@/components/CommissionClaimsPanel";
 import { useAuthStore } from "@/store/auth";
 import { T, t } from "@/store/lang";
 
@@ -45,8 +44,14 @@ export default function FinancePage() {
 
       <EFakturExport />
       <PendingInvoiceApprovals />
-      {/* Commission claimed by sales comes to finance to approve and pay. */}
-      {canCommission && <CommissionClaimsPanel />}
+      {/* Commission claimed by sales comes to finance to approve and pay —
+          on its own page, with every rep's jobs and the amounts set. */}
+      {canCommission && (
+        <Link to="/finance/commissions" className="card px-5 py-3 flex items-center justify-between gap-3 hover:shadow-card">
+          <span className="font-semibold">{t("Commission claims", "Klaim komisi")}</span>
+          <span className="text-sm text-brand-700">{t("Open Commissions →", "Buka Komisi →")}</span>
+        </Link>
+      )}
       <MoneyIn />
       <Payables />
       <ArAging />

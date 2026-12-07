@@ -429,14 +429,17 @@ async def employee_projects(
     # on a deal.
     money: dict = {}
     claims: dict = {}
+    fixed: dict = {}
     if show_money and rows:
         from app.models.commission import DEFAULT_RATE_PCT
         from app.services.commission import (
-            claim_out, claims_for_projects, collected_for_projects,
+            claim_out, claimable_amount, claims_for_projects, collected_for_projects,
+            set_amounts_for_projects,
         )
         ids = [p.id for p, _ in rows]
         money = await collected_for_projects(db, ids)
         claims = await claims_for_projects(db, ids)
+        fixed = await set_amounts_for_projects(db, ids)
 
     def commission_block(p) -> dict | None:
         if not show_money:
@@ -456,7 +459,10 @@ async def employee_projects(
             "rate_pct": rate,
             # What it would come to, so the button can say the figure before
             # anybody commits to it.
-            "amount": round(basis * rate / 100.0, 2),
+            # The amount finance set on the job, else basis × rate.
+            **({"amount": round(basis * rate / 100.0, 2), "amount_set": False, "amount_note": None}
+               if claim is not None or p.id not in fixed
+               else {k: v for k, v in claimable_amount(basis, fixed.get(p.id)).items() if k != "computed"}),
             "claim": claim_out(claim),
             # One question, answered once, on the server: the button and the
             # endpoint must never disagree about whether a job is claimable.
