@@ -6,7 +6,7 @@ import {
   ShoppingCart, Wrench, Plus, CheckCircle, XCircle, ShieldCheck,
   Loader2, Hammer, User as UserIcon, Trash2, Tag, HelpCircle, ArrowRight, Link2,
   Pencil, Save, FileDown, Stamp, PackageCheck,
-  Check, AlertCircle, RefreshCw,
+  Check, AlertCircle, RefreshCw, Boxes,
 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "@/api/client";
@@ -147,6 +147,38 @@ const STAGE_GUIDE: Record<string, StageGuide> = {
              "Pembayaran yang melunasi faktur menutup proyek pada langkah yang sama."],
     where: ["No action needed", "Tidak perlu tindakan"],
   },
+};
+
+// A job wholly from our stock: nothing to buy, ship in or receive. Only the
+// stages that read differently are here; the rest are STAGE_GUIDE's.
+const STOCK_STAGE_GUIDE: Record<string, StageGuide> = {
+  new: {
+    who: ["Sales or admin files the customer drawing; the director approves or skips it",
+          "Sales atau admin mengunggah gambar pelanggan; direktur menyetujui atau melewatinya"],
+    action: ["Nothing to buy — everything is held on our shelf. Clear the customer drawing: approved, or skipped by the director for a catalogue part.",
+             "Tidak ada yang dibeli — semua barang ditahan di gudang. Selesaikan gambar pelanggan: disetujui, atau dilewati direktur untuk barang katalog."],
+    where: ["The Customer drawings card below",
+            "Kartu Gambar pelanggan di bawah"],
+  },
+  drawing_approved: {
+    who: ["Purchasing or the director", "Pembelian atau direktur"],
+    action: ["Set the date to deliver and press \"Pick from stock\" — that opens the pick list.",
+             "Isi tanggal kirim lalu tekan \"Ambil dari stok\" — itu membuka daftar ambil."],
+    where: ["The Ready from stock card below", "Kartu Siap dari stok di bawah"],
+  },
+  production: {
+    who: ["The warehouse, then operations", "Gudang, lalu operasi"],
+    action: ["Pick the held goods off the shelf, then record the QC result.",
+             "Ambil barang yang ditahan dari rak, lalu catat hasil QC."],
+    where: ["Work orders → Pick list, then the QC card",
+            "Work order → Daftar ambil, lalu kartu QC"],
+  },
+};
+// The stage bar on a job from stock: there is no supplier PO and nothing to
+// produce — the goods come off our shelf.
+const STOCK_STAGE_LABEL: Record<string, [string, string]> = {
+  purchasing: ["From stock", "Dari stok"],
+  production: ["Picking", "Pengambilan"],
 };
 
 const WO_STAGES = ["receiving", "warehousing", "qc", "packaging", "delivery"];
@@ -390,9 +422,9 @@ export default function ProjectDetailPage() {
     });
   };
   const addWO = useMutation({
-    mutationFn: (vars: { stage: string }) =>
+    mutationFn: (vars: { stage: string; code?: string }) =>
       api.post(`/operation/projects/${id}/work-orders`, {
-        code: newWoCode, stage: vars.stage,
+        code: vars.code ?? newWoCode, stage: vars.stage,
       }),
     // Don't blank the code after submit — leave the auto-default visible
     // so the user can switch stage and submit again without re-typing.
@@ -832,7 +864,12 @@ export default function ProjectDetailPage() {
   const marginDelta = (p.margin_actual || 0) - (p.margin_estimate || 0);
   const stageIdx = PIPELINE_STAGES.indexOf(p.status);
   const shownStage = guideStage ?? p.status;
-  const guide = STAGE_GUIDE[shownStage];
+  // Where the goods come from — "stock", "mixed" or none. Not sent to sales.
+  const stockSource: "stock" | "mixed" | null = p.stock_source ?? null;
+  const fromStock = stockSource === "stock";
+  const guide = (fromStock && STOCK_STAGE_GUIDE[shownStage]) || STAGE_GUIDE[shownStage];
+  const jobStage = (s: string) => fromStock && STOCK_STAGE_LABEL[s]
+    ? t(STOCK_STAGE_LABEL[s][0], STOCK_STAGE_LABEL[s][1]) : stageLabel(s);
   const nextStage = PIPELINE_STAGES[PIPELINE_STAGES.indexOf(shownStage) + 1] ?? null;
 
   // One card, rendered once per kind. The two lists are different documents
@@ -1095,8 +1132,19 @@ export default function ProjectDetailPage() {
                 <h1 className="text-2xl font-semibold tracking-tight font-mono">{p.code}</h1>
                 <span className={clsx("chip capitalize",
                   STATUS_CHIP[p.status] ?? "bg-ink-100 text-ink-700")}>
-                  {stageLabel(p.status)}
+                  {jobStage(p.status)}
                 </span>
+                {stockSource && (
+                  <span className="chip bg-teal-100 text-teal-800 inline-flex items-center gap-1"
+                    title={fromStock
+                      ? t("Every line is held on our shelf — nothing to buy, ship in or receive.",
+                          "Semua baris ditahan di gudang — tidak ada yang dibeli, dikirim masuk, atau diterima.")
+                      : t("Some lines are held on our shelf, the rest is bought.",
+                          "Sebagian baris ditahan di gudang, sisanya dibeli.")}>
+                    <Boxes size={11} />
+                    {fromStock ? t("From stock", "Dari stok") : t("Mixed", "Campuran")}
+                  </span>
+                )}
                 {role === "director" && (
                   <button
                     type="button"
@@ -1186,7 +1234,7 @@ export default function ProjectDetailPage() {
               )}
             >
               {i < stageIdx && <CheckCircle size={10} />}
-              {stageLabel(s)}
+              {jobStage(s)}
             </button>
           ))}
         </div>
@@ -1198,10 +1246,10 @@ export default function ProjectDetailPage() {
               <HelpCircle size={15} className="text-brand-700 mt-0.5 shrink-0" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5 text-sm font-semibold">
-                  <span className="capitalize">{stageLabel(shownStage)}</span>
+                  <span className="capitalize">{jobStage(shownStage)}</span>
                   <ArrowRight size={13} className="muted" />
                   <span className="capitalize">
-                    {nextStage ? stageLabel(nextStage) : t("done", "selesai")}
+                    {nextStage ? jobStage(nextStage) : t("done", "selesai")}
                   </span>
                   {shownStage !== p.status && (
                     <span className="chip bg-ink-100 text-ink-600">
@@ -1373,8 +1421,10 @@ export default function ProjectDetailPage() {
       {/* Shipping timeline — sales gets the read-only viewer so they can
           answer 'when's it arriving?' from the customer, but not the
           editor (dates flow from purchasing/ops). */}
-      <ShippingTimeline projectId={p.id} />
-      {canSeeOpsDetails && <ShippingTimelineEditor projectId={p.id} />}
+      {/* Nothing ships in on a job from stock: no origin, no arrival at our
+          warehouse. The target and actual delivery above stay. */}
+      {!fromStock && <ShippingTimeline projectId={p.id} />}
+      {canSeeOpsDetails && !fromStock && <ShippingTimelineEditor projectId={p.id} />}
 
       {/* One row per supplier order feeding this job — the answer to "when is
           it here" when three vendors are bringing three parts of it. */}
@@ -1429,9 +1479,11 @@ export default function ProjectDetailPage() {
           // One work order per stage — a stage already on the board is not
           // offered again (the server refuses it too).
           const takenStages = new Set(wos.map((w: any) => (w.stage || "").toLowerCase()));
+          // Nothing is received on a job wholly from stock.
           const allowedStages = WO_STAGES.filter((s) =>
             stageReached(s) && !takenStages.has(s)
-            && (s !== "delivery" || hasReleasedDo));
+            && (s !== "delivery" || hasReleasedDo)
+            && !(fromStock && s === "receiving"));
           const deliveryWaitsOnDo = stageReached("delivery") && !hasReleasedDo
             && !takenStages.has("delivery");
           const canFileAny = canManageWO && allowedStages.length > 0;
@@ -1441,6 +1493,11 @@ export default function ProjectDetailPage() {
           const effectiveStage = allowedStages.includes(newWoStage)
             ? newWoStage
             : (allowedStages[0] ?? newWoStage);
+          // The auto-filled code follows the stage actually offered, not a
+          // stage that has snapped away (receiving taken, or a job from stock).
+          const shownWoCode = newWoCode === defaultWoCode && effectiveStage !== newWoStage && projectCode
+            ? `WO-${projectCode}-${WO_STAGE_SUFFIX[effectiveStage] ?? effectiveStage.toUpperCase()}`
+            : newWoCode;
           const blockedReason = !canManageWO
             ? t(
                 "Only purchasing, admin or director can file work orders.",
@@ -1479,7 +1536,7 @@ export default function ProjectDetailPage() {
               )}>
                 <div className="flex-1 min-w-[180px]">
                   <span className="block text-[10px] uppercase text-ink-500 mb-0.5">{t("Code *", "Kode *")}</span>
-                  <input className="input" value={newWoCode}
+                  <input className="input" value={shownWoCode}
                     disabled={!canFileAny}
                     onChange={(e) => setNewWoCode(e.target.value)}
                     placeholder={t("e.g. WO-PRJ-2026-0042-02", "cth. WO-PRJ-2026-0042-02")} />
@@ -1500,7 +1557,7 @@ export default function ProjectDetailPage() {
                 <button className="btn-primary"
                   disabled={addWO.isPending || !canFileAny}
                   onClick={() => {
-                    if (!newWoCode.trim()) {
+                    if (!shownWoCode.trim()) {
                       setFlashErr(tt(
                         "Work-order code is required (the default is auto-generated from project + stage).",
                         "Kode work order wajib diisi (default dibuat otomatis dari proyek + tahap).",
@@ -1509,7 +1566,7 @@ export default function ProjectDetailPage() {
                     }
                     setFlashErr(null);
                     if (newWoStage !== effectiveStage) setNewWoStage(effectiveStage);
-                    addWO.mutate({ stage: effectiveStage });
+                    addWO.mutate({ stage: effectiveStage, code: shownWoCode });
                   }}>
                   {addWO.isPending ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
                   {t("Add work order", "Tambah work order")}
@@ -1554,6 +1611,15 @@ export default function ProjectDetailPage() {
                     {/* The receiving work order is where somebody stands with
                         the delivery note in hand, so it is where the counting
                         belongs — and the stock correction with it. */}
+                    {w.stage === "warehousing" && canReceive && w.code?.endsWith("-PICK") && (
+                      <button className="btn-ghost"
+                        onClick={() => setReceivingWo(receivingWo === w.id ? null : w.id)}>
+                        <Boxes size={13} />{" "}
+                        {receivingWo === w.id
+                          ? t("Hide pick list", "Sembunyikan daftar ambil")
+                          : t("Pick list", "Daftar ambil")}
+                      </button>
+                    )}
                     {w.stage === "receiving" && canReceive && (
                       <button className="btn-ghost"
                         onClick={() => setReceivingWo(receivingWo === w.id ? null : w.id)}>
@@ -1600,6 +1666,13 @@ export default function ProjectDetailPage() {
                     </td>
                   </tr>
                 )}
+                {w.stage === "warehousing" && canReceive && receivingWo === w.id && (
+                  <tr className="border-t border-ink-100">
+                    <td className="td bg-ink-50/40 p-0" colSpan={5}>
+                      <PickPanel projectId={id!} onDone={refresh} />
+                    </td>
+                  </tr>
+                )}
                 </Fragment>
               ))}
             </tbody>
@@ -1619,7 +1692,7 @@ export default function ProjectDetailPage() {
           the role has a reason to look. */}
       {(customerDrawings.length > 0 || mayUpload.customer)
         && drawingsCard("customer", customerDrawings)}
-      {(supplierDrawings.length > 0 || mayUpload.supplier)
+      {(supplierDrawings.length > 0 || (mayUpload.supplier && !fromStock))
         && drawingsCard("supplier", supplierDrawings)}
 
       {/* Logistics & import documents — only meaningful once the drawing
@@ -1627,7 +1700,22 @@ export default function ProjectDetailPage() {
           focused on what's actually happening at the current stage.
           Also hidden from sales — this is purchasing's card, which
           finance reads. */}
-      {canSeeOpsDetails && logistics && PIPELINE_STAGES.indexOf(p.status) >= PIPELINE_STAGES.indexOf("drawing_approved") && (
+      {/* A job wholly from stock: no supplier documents — a date and
+          "Pick from stock", which opens the pick list. */}
+      {canSeeOpsDetails && logistics?.from_stock
+        && PIPELINE_STAGES.indexOf(p.status) >= PIPELINE_STAGES.indexOf("drawing_approved") && (
+        <ReadyFromStock projectId={p.id} logistics={logistics} canAct={canLogistics}
+          onSetDate={(d) => setLogistics.mutate({ est_delivery_date: d })}
+          onPick={() => confirmDelivery.mutate()} busy={confirmDelivery.isPending} />
+      )}
+      {/* A mixed job: the stock part can be picked, checked and sent ahead
+          of the goods still coming from a supplier. */}
+      {canSeeOpsDetails && stockSource === "mixed" && !p.qc_passed_at
+        && PIPELINE_STAGES.indexOf(p.status) >= PIPELINE_STAGES.indexOf("drawing_approved") && (
+        <StockPartCard project={p} hasPickList={wos.some((w: any) => w.stage === "warehousing")}
+          canPick={canLogistics} canQc={isOps} onDone={refresh} onErr={onErr} />
+      )}
+      {canSeeOpsDetails && logistics && !logistics.from_stock && PIPELINE_STAGES.indexOf(p.status) >= PIPELINE_STAGES.indexOf("drawing_approved") && (
         <div className="card overflow-hidden">
           <div className="px-5 py-3 border-b border-ink-100 flex items-center justify-between gap-3 flex-wrap">
             <div>
@@ -2388,6 +2476,14 @@ export default function ProjectDetailPage() {
               <button className="btn-ghost py-0.5 px-2 text-[11px]"
                 onClick={() => setNewDoOpen(true)}>
                 <Plus size={12} /> {t("New delivery order", "Surat jalan baru")}
+              </button>
+            )}
+            {canInvoiceDesk && !p.qc_passed_at && p.stock_qc_passed_at && (
+              <button className="btn-ghost py-0.5 px-2 text-[11px] text-teal-800"
+                title={t("The stock part has passed its QC — send it ahead of the rest.",
+                         "Bagian dari stok sudah lulus QC — kirim lebih dulu.")}
+                onClick={() => setNewDoOpen(true)}>
+                <Boxes size={12} /> {t("Send the stock part", "Kirim bagian dari stok")}
               </button>
             )}
           </div>
@@ -3698,6 +3794,214 @@ function ReceivingPanel({ projectId, onDone }: {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ── Jobs filled from stock ──────────────────────────────────────────────────
+
+/** Replaces "Logistics & import documents" on a job wholly from stock: no
+ *  supplier, so no supplier documents — a date and one button. */
+function ReadyFromStock({ logistics, canAct, onSetDate, onPick, busy }: {
+  projectId: string; logistics: any; canAct: boolean;
+  onSetDate: (d: string) => void; onPick: () => void; busy: boolean;
+}) {
+  const t = useT();
+  return (
+    <div className="card overflow-hidden">
+      <div className="px-5 py-3 border-b border-ink-100">
+        <div className="font-semibold flex items-center gap-2">
+          <Boxes size={15} className="text-teal-700" /> {t("Ready from stock", "Siap dari stok")}
+        </div>
+        <div className="text-xs muted">
+          {t("Everything on this job is held on our shelf. Nothing to buy, ship in or receive — so no supplier documents.",
+             "Semua barang proyek ini ditahan di gudang. Tidak ada yang dibeli, dikirim masuk, atau diterima — jadi tidak perlu dokumen supplier.")}
+        </div>
+      </div>
+      <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+        <div>
+          <div className="text-[11px] uppercase tracking-wider muted mb-1">{t("Deliver on", "Kirim pada")}</div>
+          {canAct && !logistics.delivery_confirmed_at ? (
+            <input type="date" className="input" aria-label={t("Deliver on", "Kirim pada")}
+              defaultValue={logistics.est_delivery_date ?? ""}
+              onChange={(e) => e.target.value && onSetDate(e.target.value)} />
+          ) : <div>{logistics.est_delivery_date
+                ? new Date(logistics.est_delivery_date + "T00:00:00").toLocaleDateString(locale())
+                : "—"}</div>}
+          {logistics.days_to_delivery != null && !logistics.delivery_confirmed_at && (
+            <div className="text-[11px] muted mt-0.5">{logistics.days_to_delivery} {t("day(s) to go", "hari lagi")}</div>
+          )}
+        </div>
+        <div className="md:text-right">
+          {logistics.delivery_confirmed_at ? (
+            <div className="text-emerald-700 text-sm">
+              {t("Picking since", "Diambil sejak")} {new Date(logistics.delivery_confirmed_at).toLocaleDateString(locale())}
+              <div className="text-[11px] muted">{t("Tick the goods off on the pick list under Work orders.",
+                                                     "Centang barangnya di daftar ambil pada Work order.")}</div>
+            </div>
+          ) : canAct ? (
+            <>
+              <button className="btn-primary" disabled={!logistics.est_delivery_date || busy} onClick={onPick}>
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle size={14} />}
+                {t("Pick from stock → pick list", "Ambil dari stok → daftar ambil")}
+              </button>
+              {!logistics.est_delivery_date && (
+                <div className="text-[11px] text-amber-700 mt-1">{t("Set the date to deliver first.", "Isi tanggal kirim dulu.")}</div>
+              )}
+            </>
+          ) : <div className="muted text-sm">{t("Not picked yet", "Belum diambil")}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A mixed job: the part held on our shelf can be picked, checked and sent
+ *  ahead of the goods still coming from a supplier. */
+function StockPartCard({ project, hasPickList, canPick, canQc, onDone, onErr }: {
+  project: any; hasPickList: boolean; canPick: boolean; canQc: boolean;
+  onDone: () => void; onErr: (e: any) => void;
+}) {
+  const t = useT();
+  const [findings, setFindings] = useState("");
+  const pick = useMutation({
+    mutationFn: () => api.post(`/operation/projects/${project.id}/pick-stock`),
+    onSuccess: onDone, onError: onErr,
+  });
+  const qc = useMutation({
+    mutationFn: (decision: "pass" | "fail") => api.post(`/operation/projects/${project.id}/qc`,
+      { decision, part: "stock", findings: findings.trim() || undefined }),
+    onSuccess: onDone, onError: onErr,
+  });
+  const sent: string[] = project.stock_first_dos ?? [];
+  return (
+    <div className="card overflow-hidden">
+      <div className="px-5 py-3 border-b border-ink-100">
+        <div className="font-semibold flex items-center gap-2">
+          <Boxes size={15} className="text-teal-700" /> {t("The stock part", "Bagian dari stok")}
+        </div>
+        <div className="text-xs muted">
+          {t("Part of this job is held on our shelf. It can go out first on its own delivery order; the rest follows when the supplier's goods arrive. One invoice at the end, as now.",
+             "Sebagian proyek ini ditahan di gudang. Bagian itu bisa dikirim lebih dulu dengan surat jalan sendiri; sisanya menyusul saat barang supplier tiba. Faktur tetap satu di akhir.")}
+        </div>
+      </div>
+      <div className="p-5 space-y-3 text-sm">
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="w-28 shrink-0 font-medium">1. {t("Pick", "Ambil")}</span>
+          {hasPickList ? (
+            <span className="chip bg-emerald-50 text-emerald-700">{t("Pick list open — under Work orders", "Daftar ambil terbuka — di Work order")}</span>
+          ) : canPick ? (
+            <button className="btn-ghost text-teal-800" disabled={pick.isPending} onClick={() => pick.mutate()}>
+              <Boxes size={13} /> {t("Pick the stock part now", "Ambil bagian dari stok sekarang")}
+            </button>
+          ) : <span className="muted">{t("Purchasing opens the pick list", "Pembelian membuka daftar ambil")}</span>}
+        </div>
+        <div className="flex items-start gap-3 flex-wrap">
+          <span className="w-28 shrink-0 font-medium pt-1">2. QC</span>
+          {project.stock_qc_passed_at ? (
+            <span className="chip bg-emerald-50 text-emerald-700">
+              {t("Passed", "Lulus")} {new Date(project.stock_qc_passed_at).toLocaleDateString(locale())}
+            </span>
+          ) : canQc ? (
+            <div className="flex items-center gap-2 flex-wrap flex-1">
+              <input className="input flex-1 min-w-[12rem]" value={findings}
+                onChange={(e) => setFindings(e.target.value)}
+                placeholder={t("Findings (optional)", "Temuan (opsional)")}
+                aria-label={t("QC findings for the stock part", "Temuan QC bagian dari stok")} />
+              <button className="btn-primary" disabled={qc.isPending} onClick={() => qc.mutate("pass")}>
+                <CheckCircle size={14} /> {t("Pass the stock part", "Luluskan bagian dari stok")}
+              </button>
+              <button className="btn-ghost text-red-700" disabled={qc.isPending} onClick={() => qc.mutate("fail")}>
+                <XCircle size={14} /> {t("Fail", "Gagal")}
+              </button>
+              {project.stock_qc_decision === "fail" && (
+                <span className="chip bg-red-50 text-red-700">{t("Failed", "Gagal")}{project.stock_qc_findings ? `: ${project.stock_qc_findings}` : ""}</span>
+              )}
+            </div>
+          ) : <span className="muted pt-1">{t("Operations records it", "Operasi yang mencatat")}</span>}
+        </div>
+        <div className="flex items-center gap-3 flex-wrap">
+          <span className="w-28 shrink-0 font-medium">3. {t("Send", "Kirim")}</span>
+          {sent.length ? (
+            <span className="chip bg-emerald-50 text-emerald-700">{t("Sent on", "Dikirim dengan")} {sent.join(", ")}</span>
+          ) : (
+            <span className="muted">{project.stock_qc_passed_at
+              ? t("Admin raises it: Deliveries → Send the stock part", "Admin membuatnya: Pengiriman → Kirim bagian dari stok")
+              : t("After its QC", "Setelah QC-nya")}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The pick list work order: what is held for the job, where it sits, ticked
+ *  off as it is set aside. Nothing leaves the stock count until the delivery
+ *  order. */
+function PickPanel({ projectId, onDone }: { projectId: string; onDone: () => void }) {
+  const t = useT();
+  const q = useQuery({
+    queryKey: ["picking", projectId],
+    queryFn: () => api.get(`/operation/projects/${projectId}/picking`).then((r) => r.data as {
+      lines: { allocation_id: string; sku: string | null; name: string | null; uom: string | null;
+               location: string | null; qty: number; outstanding: number; delivered: boolean; picked: boolean }[];
+      work_order: { completed_at: string | null } | null;
+    }),
+  });
+  const set = useMutation({
+    mutationFn: (body: { allocation_ids?: string[]; picked?: boolean; all?: boolean }) =>
+      api.post(`/operation/projects/${projectId}/picking`, body),
+    onSuccess: () => { q.refetch(); onDone(); },
+  });
+  const lines = q.data?.lines ?? [];
+  if (q.isLoading) return <div className="p-4 text-sm muted"><Loader2 size={14} className="animate-spin inline" /> {t("Loading…", "Memuat…")}</div>;
+  return (
+    <div className="p-4 space-y-2">
+      <div className="text-xs muted">
+        {t("Set aside for this job. Tick each line once it's on the packing bench — all ticked completes the work order.",
+           "Disisihkan untuk proyek ini. Centang tiap baris begitu sudah di meja kemas — semua dicentang menyelesaikan work order.")}
+      </div>
+      {lines.length === 0 ? (
+        <div className="text-sm muted">{t("Nothing is held for this job.", "Tidak ada barang yang ditahan untuk proyek ini.")}</div>
+      ) : (
+        <table className="w-full text-sm bg-white rounded-lg">
+          <thead className="bg-ink-50/60">
+            <tr>
+              <th className="th w-16">{t("Picked", "Diambil")}</th>
+              <th className="th">{t("Item", "Barang")}</th>
+              <th className="th">{t("Location", "Lokasi")}</th>
+              <th className="th text-right">{t("Qty", "Jml")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => (
+              <tr key={l.allocation_id} className="border-t border-ink-100">
+                <td className="td">
+                  <input type="checkbox" className="h-4 w-4 rounded border-ink-300 text-brand-600"
+                    checked={l.picked} disabled={l.delivered || set.isPending}
+                    aria-label={`${t("Picked", "Diambil")}: ${l.name ?? l.sku ?? ""}`}
+                    onChange={(e) => set.mutate({ allocation_ids: [l.allocation_id], picked: e.target.checked })} />
+                </td>
+                <td className="td"><span className="font-mono text-xs muted">{l.sku}</span> {l.name}
+                  {l.delivered && <span className="ml-2 chip bg-emerald-50 text-emerald-700 text-[10px]">{t("delivered", "terkirim")}</span>}
+                </td>
+                <td className="td">{l.location || <span className="muted">{t("not set on the stock card", "belum diisi di kartu stok")}</span>}</td>
+                <td className="td text-right tabular-nums">{l.qty} {l.uom}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        {q.data?.work_order?.completed_at
+          ? <span className="chip bg-emerald-50 text-emerald-700">{t("All picked", "Semua sudah diambil")}</span>
+          : <span />}
+        {lines.some((l) => !l.picked) && (
+          <button className="btn-ghost" disabled={set.isPending} onClick={() => set.mutate({ all: true })}>
+            <Check size={13} /> {t("Mark all picked", "Tandai semua diambil")}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

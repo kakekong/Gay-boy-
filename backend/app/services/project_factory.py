@@ -147,11 +147,22 @@ async def _announce(db: AsyncSession, project: Project, user: User,
     dir_body = ((f"From customer PO {po.number}" if po else "New job") + money)
     pur_body = ("Nothing ordered against it yet"
                 + (f" · from price request {pr.number}" if pr else ""))
+    pur_title = f"New job to source: {code}"
+    # Every line already held on our shelf for the request: nothing to
+    # source — the job only needs a date and picking.
+    if pr is not None:
+        from app.services.stock_use import from_stock_for_pr
+        held = await from_stock_for_pr(db, pr.id)
+        lines = [it for it in (pr.items or []) if isinstance(it, dict)
+                 and it.get("line_no") is not None and float(it.get("qty") or 0) > 0]
+        if lines and all(held.get(int(it["line_no"]), 0.0) + 1e-9 >= float(it["qty"]) for it in lines):
+            pur_title = f"New job from stock: {code}"
+            pur_body = f"Everything is held on our shelf · from price request {pr.number}"
     after_commit(db, lambda: push_to_role(
         "director", title=dir_title, body=dir_body, url=url,
         item_id=f"project-dir:{project.id}", exclude_user_id=actor))
     after_commit(db, lambda: push_to_role(
-        "purchasing", title=f"New job to source: {code}", body=pur_body, url=url,
+        "purchasing", title=pur_title, body=pur_body, url=url,
         item_id=f"project-new:{project.id}", exclude_user_id=actor))
 
 

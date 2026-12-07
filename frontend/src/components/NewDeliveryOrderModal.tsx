@@ -63,6 +63,9 @@ export function NewDeliveryOrderModal({ open, projectId, onClose, onDone }: Prop
       .then((r) => r.data as {
         suggested_number: string; suggested_split: number;
         remarks: string | null; items: Line[]; qc_passed: boolean;
+        /** Before the whole job's QC, the stock part checked: only what is
+         *  held from stock can go on this sheet. */
+        stock_part?: boolean;
         project_code: string;
         addresses: Array<{ label: string; address: string }>;
         ship_to: string | null; attention: string | null;
@@ -138,7 +141,8 @@ export function NewDeliveryOrderModal({ open, projectId, onClose, onDone }: Prop
           <div className="flex items-center gap-2">
             <button className="btn-ghost" onClick={onClose}>{T("Cancel")}</button>
             <button className="btn-primary"
-              disabled={create.isPending || going.length === 0 || !prefill.data?.qc_passed}
+              disabled={create.isPending || going.length === 0
+                || !(prefill.data?.qc_passed || prefill.data?.stock_part)}
               onClick={() => create.mutate()}>
               {create.isPending
                 ? <Loader2 size={14} className="animate-spin" />
@@ -161,7 +165,13 @@ export function NewDeliveryOrderModal({ open, projectId, onClose, onDone }: Prop
               <span>{err}</span>
             </div>
           )}
-          {prefill.data && !prefill.data.qc_passed && (
+          {prefill.data?.stock_part && (
+            <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900">
+              {t("The stock part goes first: only what is held for this job on our shelf can be on this sheet. The rest follows on its own delivery order after the whole job's QC.",
+                 "Bagian dari stok dikirim lebih dulu: hanya barang yang ditahan untuk proyek ini di gudang yang boleh ada di surat jalan ini. Sisanya menyusul dengan surat jalan sendiri setelah QC seluruh proyek.")}
+            </div>
+          )}
+          {prefill.data && !prefill.data.qc_passed && !prefill.data.stock_part && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               {t("QC has not passed yet — a delivery order says the goods left in this condition.",
                  "QC belum lulus — surat jalan menyatakan barang keluar dalam kondisi ini.")}

@@ -38,6 +38,14 @@ async def delivery_done(db: AsyncSession, project, *, trust_status: bool = True)
                func.count(DeliveryOrder.id).filter(DeliveryOrder.status != "delivered"))
         .where(DeliveryOrder.project_id == project.id)
     )).one()
+    # The stock part of a mixed job sent ahead (operation.issue_delivery_order)
+    # is not the job delivered: the rest has its own delivery order to come.
+    ahead = set((project.meta or {}).get("stock_first_dos") or [])
+    if ahead and total and not open_:
+        rest = await db.scalar(select(func.count(DeliveryOrder.id)).where(
+            DeliveryOrder.project_id == project.id, DeliveryOrder.number.not_in(ahead)))
+        if not rest:
+            return False
     return bool(total) and not open_
 
 

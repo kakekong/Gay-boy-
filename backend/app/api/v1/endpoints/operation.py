@@ -490,6 +490,15 @@ async def project_full(project_id: UUID,
             # offered the same button again after a reload, as if nothing had
             # been sent.
             "drawing_skip_pending": await _skip_pending(db, p.id),
+            # Where the goods come from — "stock", "mixed" or None. Not for
+            # sales, who isn't told what we have on the shelf.
+            **({} if _role in (Role.SALES, Role.CUSTOMER, Role.SUPPLIER) else {
+                "stock_source": await _job_source(db, p),
+                "stock_qc_decision": (p.meta or {}).get("stock_qc_decision"),
+                "stock_qc_passed_at": (p.meta or {}).get("stock_qc_passed_at"),
+                "stock_qc_findings": (p.meta or {}).get("stock_qc_findings"),
+                "stock_first_dos": (p.meta or {}).get("stock_first_dos") or [],
+            }),
         },
         "price_request": price_request,
         # Null for anyone outside procurement and finance, which is how the
@@ -992,11 +1001,16 @@ def _resolve_supplier(groups: list[dict], supplier_id) -> str | None:
     return sid
 
 
-def _logistics_payload(p: Project, groups: list[dict] | None = None) -> dict:
+def _logistics_payload(p: Project, groups: list[dict] | None = None,
+                       stock_only: bool = False) -> dict:
     docs = p.import_docs or {}
     overrides = p.supplier_delivery_modes or {}
     lead = groups[0]["supplier_id"] if groups else None
-    sets = groups or [{"supplier_id": None, "supplier_name": None, "po_numbers": []}]
+    # A job wholly from our stock has no supplier, so no supplier documents:
+    # nobody is ever going to send an invoice or packing list for goods
+    # already on our shelf (services/stock_use.job_source).
+    sets = [] if stock_only else (
+        groups or [{"supplier_id": None, "supplier_name": None, "po_numbers": []}])
     out_groups, rows = [], []
     for g in sets:
         sid = g["supplier_id"]
@@ -1032,6 +1046,9 @@ def _logistics_payload(p: Project, groups: list[dict] | None = None) -> dict:
     all_approved = all(r["status"] == "approved" for r in rows) if rows else True
     days_to = (p.est_delivery_date - date.today()).days if p.est_delivery_date else None
     return {
+        # Everything held on our shelf: the card is "Ready from stock" — a
+        # date and "Pick from stock", which opens the pick list.
+        "from_stock": stock_only,
         "delivery_mode": p.delivery_mode or "local",
         "est_delivery_date": p.est_delivery_date,
         "delivery_confirmed_at": p.delivery_confirmed_at,
@@ -1050,8 +1067,16 @@ def _logistics_payload(p: Project, groups: list[dict] | None = None) -> dict:
     }
 
 
+async def _job_source(db: AsyncSession, p: Project) -> str | None:
+    from app.services.stock_use import job_source
+    return await job_source(db, p)
+
+
 async def _logistics(db: AsyncSession, p: Project) -> dict:
-    return _logistics_payload(p, await _logistics_groups(db, p))
+    from app.services.stock_use import job_source
+    groups = await _logistics_groups(db, p)
+    stock_only = not groups and await job_source(db, p) == "stock"
+    return _logistics_payload(p, groups, stock_only)
 
 
 async def _has_approved_drawing(db: AsyncSession, project_id: UUID) -> bool:
@@ -2033,21 +2058,130 @@ async def confirm_delivery(project_id: UUID,
     # the way, the ops board should be live. advance_project_status caps
     # at one step, so it's safe if the project is already ahead.
     advance_project_status(p, "production")
-    # Spawn the receiving WO if the operations board doesn't have one yet.
-    existing = await db.scalar(
-        select(WorkOrder).where(
-            WorkOrder.project_id == project_id, WorkOrder.stage == "receiving"
-        ).limit(1)
-    )
-    created_wo = None
-    if not existing:
-        wo = WorkOrder(project_id=project_id, code=f"WO-{p.code}-RCV", stage="receiving")
-        db.add(wo)
-        await db.flush()
-        created_wo = {"id": str(wo.id), "code": wo.code}
+    # Spawn the receiving WO if the operations board doesn't have one yet —
+    # unless everything comes from our stock, when there is nothing to
+    # receive. Whatever is held from stock gets a pick list instead: the
+    # warehouse finds it on the shelf and sets it aside.
+    from app.services.stock_use import held_qty_by_item
+    created_wo = created_pick = None
+    if not lg.get("from_stock"):
+        existing = await db.scalar(
+            select(WorkOrder).where(
+                WorkOrder.project_id == project_id, WorkOrder.stage == "receiving"
+            ).limit(1)
+        )
+        if not existing:
+            wo = WorkOrder(project_id=project_id, code=f"WO-{p.code}-RCV", stage="receiving")
+            db.add(wo)
+            await db.flush()
+            created_wo = {"id": str(wo.id), "code": wo.code}
+    if any(q > 1e-9 for q in (await held_qty_by_item(db, p.id)).values()):
+        existing = await db.scalar(select(WorkOrder).where(
+            WorkOrder.project_id == project_id, WorkOrder.stage == "warehousing").limit(1))
+        if not existing:
+            wo = WorkOrder(project_id=project_id, code=f"WO-{p.code}-PICK", stage="warehousing",
+                           notes="Pick list: the goods held for this job on our shelf.")
+            db.add(wo)
+            await db.flush()
+            created_pick = {"id": str(wo.id), "code": wo.code}
     return {"ok": True, "delivery_confirmed_at": p.delivery_confirmed_at,
             "receiving_work_order": created_wo,
+            "pick_work_order": created_pick,
             "logistics": await _logistics(db, p)}
+
+
+# ─── The pick list: goods held for the job on our shelf ─────────────────────
+#
+# A job's lines taken from stock aren't received — they are found on the
+# shelf and set aside. The pick list work order (stage "warehousing", code
+# …-PICK) lists them with where each sits; the warehouse ticks them off.
+# Nothing leaves the stock count here: the delivery order does that.
+
+class PickIn(BaseModel):
+    allocation_ids: list[UUID] = []
+    picked: bool = True
+    all: bool = False
+
+
+async def _pick_wo(db: AsyncSession, project_id) -> WorkOrder | None:
+    return await db.scalar(select(WorkOrder).where(
+        WorkOrder.project_id == project_id, WorkOrder.stage == "warehousing").limit(1))
+
+
+@router.get("/projects/{project_id}/picking")
+async def picking_lines(project_id: UUID, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(get_current_user)):
+    if Role(user.role) not in _RECEIVING_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not yours to pick.")
+    p = await db.get(Project, project_id)
+    if not p:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    from app.services.stock_use import pick_lines
+    wo = await _pick_wo(db, p.id)
+    return {"lines": await pick_lines(db, p),
+            "work_order": {"id": str(wo.id), "code": wo.code, "completed_at": wo.completed_at} if wo else None}
+
+
+@router.post("/projects/{project_id}/picking")
+async def set_picked(project_id: UUID, payload: PickIn, db: AsyncSession = Depends(get_db),
+                     user: User = Depends(get_current_user)):
+    """Tick lines of the pick list. All of them picked completes the work
+    order."""
+    if Role(user.role) not in _RECEIVING_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Not yours to pick.")
+    p = await db.get(Project, project_id)
+    if not p:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    from app.services.stock_use import pick_lines
+    lines = await pick_lines(db, p)
+    ids = {l["allocation_id"] for l in lines}
+    want = ids if payload.all else {str(x) for x in payload.allocation_ids}
+    unknown = want - ids
+    if unknown:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That line isn't on this job's pick list.")
+    meta = dict(p.meta or {})
+    picked = set(meta.get("picked") or [])
+    picked = (picked | want) if payload.picked else (picked - want)
+    meta["picked"] = sorted(picked & ids)
+    p.meta = meta
+    lines = await pick_lines(db, p)
+    wo = await _pick_wo(db, p.id)
+    if wo is not None:
+        done = bool(lines) and all(l["picked"] for l in lines)
+        if done and wo.completed_at is None:
+            wo.completed_at = datetime.now(UTC)
+            wo.started_at = wo.started_at or wo.completed_at
+        elif not done and wo.completed_at is not None:
+            wo.completed_at = None
+    await db.flush()
+    return {"lines": lines,
+            "work_order": {"id": str(wo.id), "code": wo.code, "completed_at": wo.completed_at} if wo else None}
+
+
+@router.post("/projects/{project_id}/pick-stock")
+async def pick_stock_part(project_id: UUID, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    """A mixed job: open the pick list for the stock part now, so it can be
+    checked and sent ahead of the goods still coming from a supplier."""
+    if Role(user.role) not in _LOGISTICS_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Purchasing/director only")
+    p = await db.get(Project, project_id)
+    if not p:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if not await _drawing_cleared(db, p):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Pick only after the drawing is approved — or the director skips it.")
+    from app.services.stock_use import held_qty_by_item
+    if not any(q > 1e-9 for q in (await held_qty_by_item(db, p.id)).values()):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Nothing is held for this job on our shelf.")
+    wo = await _pick_wo(db, p.id)
+    created = wo is None
+    if created:
+        wo = WorkOrder(project_id=p.id, code=f"WO-{p.code}-PICK", stage="warehousing",
+                       notes="Pick list: the goods held for this job on our shelf.")
+        db.add(wo)
+        await db.flush()
+    return {"ok": True, "created": created, "work_order": {"id": str(wo.id), "code": wo.code}}
 
 
 # Operations (the ops board) — manager/admin/director.
@@ -2482,7 +2616,16 @@ async def delivery_order_prefill(
             "qty": max(0.0, qty - done),
             "sent_on": covered_by.get(key, []),
         })
+    # Before the whole job's QC, with the stock part checked: the sheet
+    # carries only what is held from stock.
+    stock_part = not p.qc_passed_at and bool((p.meta or {}).get("stock_qc_passed_at"))
+    if stock_part:
+        caps = await _stock_part_lines(db, p)
+        for row, cap in zip(items, caps):
+            row["qty"] = min(row["qty"], cap["qty"])
+            row["from_stock"] = cap["qty"]
     return {
+        "stock_part": stock_part,
         "project_id": str(p.id), "project_code": p.code,
         "suggested_number": await _next_doc_number(db, DeliveryOrder, "DO"),
         "suggested_split": len(await _open_delivery_orders(db, project_id)) + 1,
@@ -2507,6 +2650,52 @@ class DeliveryOrderIn(BaseModel):
     ship_to: str | None = None
     attention: str | None = None
     packages: list[DeliveryPackageIn] | None = None
+
+
+async def _stock_part_lines(db: AsyncSession, p: Project) -> list[dict]:
+    """The customer-order lines a stock-first delivery order may carry: as
+    much of each as is held for the job on our shelf and not yet sent."""
+    from app.models.inventory import InventoryItem
+    from app.services.item_codes import fill_item_codes
+    from app.services.stock_sync import ItemIndex
+    from app.services.stock_use import held_qty_by_item
+    held = dict(await held_qty_by_item(db, p.id))
+    idx = ItemIndex((await db.scalars(select(InventoryItem))).all())
+    out = []
+    for it in await fill_item_codes(db, await _billing_lines(db, p), p):
+        item = idx.find(it.get("sku"), it.get("description"))
+        room = held.get(item.id, 0.0) if item is not None else 0.0
+        take = min(float(it.get("qty") or 0), room)
+        if item is not None:
+            held[item.id] = room - take
+        out.append({"description": it.get("description"), "sku": it.get("sku"),
+                    "uom": it.get("uom") or "EA", "qty": round(max(take, 0.0), 4)})
+    return out
+
+
+async def _assert_stock_part(db: AsyncSession, p: Project, items: list[dict]) -> None:
+    """Before the whole job's QC, a delivery order carries only what is held
+    for it from stock."""
+    from app.models.inventory import InventoryItem
+    from app.services.stock_sync import ItemIndex
+    from app.services.stock_use import held_qty_by_item
+    held = dict(await held_qty_by_item(db, p.id))
+    idx = ItemIndex((await db.scalars(select(InventoryItem))).all())
+    for it in items:
+        q = float(it.get("qty") or 0)
+        if q <= 0:
+            continue
+        item = idx.find(it.get("sku"), it.get("description"))
+        room = held.get(item.id, 0.0) if item is not None else 0.0
+        if q > room + 1e-9:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Before the whole job's QC only the stock part can go — "
+                f"{it.get('description')}: {room:g} held from stock, {q:g} on this sheet.")
+        held[item.id] = room - q
+    if not any(float(it.get("qty") or 0) > 0 for it in items):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Nothing held from stock is left to send ahead of the rest.")
 
 
 @router.post("/projects/{project_id}/delivery-order", status_code=201)
@@ -2537,12 +2726,17 @@ async def issue_delivery_order(
     p = await db.get(Project, project_id)
     if not p:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    stock_first = False
     if not p.qc_passed_at:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "The delivery order can only be issued after QC has passed — "
-            "it says the goods left in this condition.",
-        )
+        # The stock part of a mixed job may go first, once it has passed its
+        # own QC — and only goods held for the job on our shelf.
+        if not (p.meta or {}).get("stock_qc_passed_at"):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "The delivery order can only be issued after QC has passed — "
+                "it says the goods left in this condition.",
+            )
+        stock_first = True
     payload = payload or DeliveryOrderIn()
 
     items = None
@@ -2558,6 +2752,11 @@ async def issue_delivery_order(
                   "uom": (i.uom or "EA"), "sku": i.sku} for i in rows]
         from app.services.item_codes import fill_item_codes
         items = await fill_item_codes(db, items, p, by_position=False)
+    elif stock_first:
+        items = [{"description": x["description"], "qty": x["qty"], "uom": x["uom"],
+                  "sku": x["sku"]} for x in (await _stock_part_lines(db, p)) if x["qty"] > 0]
+    if stock_first:
+        await _assert_stock_part(db, p, items or [])
 
     number = (payload.number or "").strip() or None
     if number:
@@ -2574,6 +2773,13 @@ async def issue_delivery_order(
         remarks=payload.remarks, split_index=payload.split_index,
         ship_to=payload.ship_to, attention=payload.attention,
         packages=_clean_packages(payload.packages))
+    if stock_first:
+        # Remembered, so this sheet going out doesn't count as the whole job
+        # delivered (project_stage.delivery_done).
+        meta = dict(p.meta or {})
+        meta["stock_first_dos"] = [*(meta.get("stock_first_dos") or []), do.number]
+        p.meta = meta
+        await db.flush()
     return {"delivery_order": {
         "id": str(do.id), "number": do.number, "split_index": do.split_index,
         "courier": do.courier, "tracking_no": do.tracking_no,
@@ -2902,6 +3108,10 @@ async def mark_customer_received(project_id: UUID,
 class QCDecision(BaseModel):
     decision: str  # "pass" | "fail"
     findings: str | None = None
+    # "stock": QC only the part of a mixed job that comes from our shelf, so
+    # it can go out ahead of the goods still coming from a supplier. It
+    # neither moves the job nor closes its work orders — the full QC does.
+    part: str | None = None
 
 
 @router.post("/projects/{project_id}/qc")
@@ -2918,6 +3128,22 @@ async def record_qc(project_id: UUID, payload: QCDecision,
     p = await db.get(Project, project_id)
     if not p:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
+    if (payload.part or "") == "stock":
+        from app.services.stock_use import job_source
+        if await job_source(db, p) != "mixed":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Only a job that is partly from stock has a stock part to check on its own — "
+                "record the QC for the whole job.")
+        meta = dict(p.meta or {})
+        meta["stock_qc_decision"] = payload.decision
+        meta["stock_qc_passed_at"] = datetime.now(UTC).isoformat() if payload.decision == "pass" else None
+        if payload.findings is not None:
+            meta["stock_qc_findings"] = payload.findings
+        p.meta = meta
+        await db.flush()
+        return {"ok": True, "part": "stock", "stock_qc_decision": payload.decision,
+                "stock_qc_passed_at": meta["stock_qc_passed_at"], "status": p.status}
     p.qc_decision = payload.decision
     meta = dict(p.meta or {})
     if payload.findings is not None:

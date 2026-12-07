@@ -446,6 +446,9 @@ async def list_notifications(
                 ~select(_PR.id).where(_PR.project_id == Project.id).exists(),
             ).order_by(Project.created_at.desc()).limit(20)
         )).all()
+        # A job wholly from our stock has nothing to source.
+        from app.services.stock_use import job_source
+        untouched = [pj for pj in untouched if await job_source(db, pj) != "stock"]
         pr_numbers: dict = {}
         _pr_ids = {p.price_request_id for p in untouched if p.price_request_id}
         if _pr_ids:

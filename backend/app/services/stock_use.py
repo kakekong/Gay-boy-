@@ -107,6 +107,51 @@ async def from_stock_by_line(db: AsyncSession, project_ids) -> dict[int, float]:
     return dict(out)
 
 
+async def job_source(db: AsyncSession, project) -> str | None:
+    """Where the job's goods come from: "stock" when every line its customer
+    PO orders is held (or already delivered) from our shelf, "mixed" when
+    some are, None when nothing is. A job from stock has nothing to buy,
+    ship in or receive — no supplier documents, a pick list instead of
+    receiving (see operation.confirm_delivery)."""
+    lines = [l for l in await job_lines(db, project) if l["need"] > EPS]
+    if not lines:
+        return None
+    taken = await from_stock_by_line(db, [project.id])
+    got = [taken.get(l["line_no"], 0.0) for l in lines]
+    if not any(g > EPS for g in got):
+        return None
+    if all(g + EPS >= l["need"] for g, l in zip(got, lines)):
+        return "stock"
+    return "mixed"
+
+
+async def pick_lines(db: AsyncSession, project) -> list[dict]:
+    """The job's pick list: what is held for it on the shelf, where it sits,
+    and whether the warehouse has set it aside (project.meta["picked"])."""
+    picked = set((project.meta or {}).get("picked") or [])
+    rows = [a for a in await allocations(db, project.id) if float(a.qty or 0) > EPS]
+    items = {i.id: i for i in (await db.scalars(select(InventoryItem).where(
+        InventoryItem.id.in_({a.item_id for a in rows}))))} if rows else {}
+    out = []
+    for a in rows:
+        it = items.get(a.item_id)
+        out.append({"allocation_id": str(a.id), "line_no": a.line_no,
+                    "sku": it.sku if it else None, "name": it.name if it else None,
+                    "uom": it.uom if it else None, "location": it.location if it else None,
+                    "qty": float(a.qty or 0), "outstanding": outstanding(a),
+                    "delivered": a.status == "delivered",
+                    "picked": str(a.id) in picked or a.status == "delivered"})
+    return out
+
+
+async def held_qty_by_item(db: AsyncSession, project_id) -> dict:
+    """{item_id: quantity still held on the shelf for this job}."""
+    out: dict = defaultdict(float)
+    for a in await allocations(db, project_id):
+        out[a.item_id] += outstanding(a)
+    return dict(out)
+
+
 def _unit_cost_idr(item: InventoryItem) -> float | None:
     if not float(item.unit_cost or 0):
         return None
