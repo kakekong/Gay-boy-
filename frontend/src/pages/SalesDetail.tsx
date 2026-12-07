@@ -22,6 +22,8 @@ interface Row {
   invoice_id: string; number: string; date: string; note: string | null; type: string;
   qty: number; uom: string | null; sales: number; cost: number; profit: number;
   cost_source: "po" | "item" | "pr" | null; unit_cost: number | null;
+  /** The supplier POs the cost came from. */
+  cost_ref?: string[];
 }
 interface Item { code: string | null; name: string; rows: Row[]; qty: number; sales: number; cost: number; profit: number }
 interface Cust { customer_id: string; code: string | null; name: string; items: Item[]; qty: number; sales: number; cost: number; profit: number }
@@ -188,7 +190,10 @@ export default function SalesDetailPage() {
                                 <span className="text-[10px] muted mr-1" title={t(SOURCE[r.cost_source][0], SOURCE[r.cost_source][1])}>
                                   {r.cost_source === "item" ? t("stock", "stok") : "PR"}</span>
                               ) : null}
-                              {n2(r.cost)}
+                              <span title={r.cost_source === "po" && r.unit_cost != null
+                                ? `${n2(r.unit_cost)} / ${r.uom ?? t("unit", "unit")} · ${(r.cost_ref ?? []).join(", ")}`
+                                : r.unit_cost != null ? `${n2(r.unit_cost)} / ${r.uom ?? t("unit", "unit")}` : undefined}>
+                                {n2(r.cost)}</span>
                             </td>
                             <td className={clsx("px-3 py-1 text-right", r.profit < 0 && "text-red-700")}>{n2(r.profit)}</td>
                           </tr>

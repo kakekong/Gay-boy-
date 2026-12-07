@@ -64,11 +64,15 @@ async def _invoice_lines(db: AsyncSession, inv) -> list[dict]:
 
 async def _po_costs(db: AsyncSession, project_ids: set) -> dict:
     """Per project: what its supplier POs paid per item, in rupiah —
-    {project_id: {"sku": {sku: (qty, idr)}, "name": {loose name: (qty, idr)}}}."""
+    {project_id: {"sku": {sku: [qty, idr, names, pos]}, "name": {loose name: [...]}}}.
+    `names` are the loose names of the lines pooled under the key and `pos`
+    the orders they came from: a SKU carried by lines for two different
+    parts is ambiguous, and must not average their prices together."""
     from app.models.purchasing import SupplierPO
     from app.services.stock_sync import loose_key
-    out: dict = defaultdict(lambda: {"sku": defaultdict(lambda: [0.0, 0.0]),
-                                     "name": defaultdict(lambda: [0.0, 0.0])})
+    def bucket():
+        return [0.0, 0.0, set(), set()]
+    out: dict = defaultdict(lambda: {"sku": defaultdict(bucket), "name": defaultdict(bucket)})
     if not project_ids:
         return out
     ids = list(project_ids)
@@ -98,13 +102,13 @@ async def _po_costs(db: AsyncSession, project_ids: set) -> dict:
                 continue
             idr = qty * price * rate
             book = out[pid]
+            key = loose_key(ln.get("description") or ln.get("name"))
             if ln.get("sku"):
                 b = book["sku"][str(ln["sku"]).strip().upper()]
-                b[0] += qty; b[1] += idr
-            key = loose_key(ln.get("description") or ln.get("name"))
+                b[0] += qty; b[1] += idr; b[2].add(key); b[3].add(po.number)
             if key:
                 b = book["name"][key]
-                b[0] += qty; b[1] += idr
+                b[0] += qty; b[1] += idr; b[2].add(key); b[3].add(po.number)
     return out
 
 
@@ -191,6 +195,9 @@ async def build(db: AsyncSession, start: date, end: date, *,
             "items": {}, "qty": 0.0, "sales": 0.0, "cost": 0.0, "profit": 0.0,
         })
         for ln in lines:
+            # The SKU first, the name when there is no SKU or it names nothing.
+            # (Old documents carrying codes from before a reorganize are
+            # brought up to date by sku_codes.sync_document_codes.)
             item = idx.find(ln["sku"], ln["description"]) if (ln["sku"] or ln["description"]) else None
             code = (item.sku if item else None) or ln["sku"]
             name = (item.name if item else None) or ln["description"]
@@ -200,14 +207,20 @@ async def build(db: AsyncSession, start: date, end: date, *,
             sales = ln.get("_whole", ln["qty"] * ln["unit_price"] * factor)
             # HPP per unit: the job's own supplier POs, else the stock card,
             # else the price request's costing.
-            unit, source = None, None
+            unit, source, refs = None, None, []
             book = po_cost.get(pid) if pid else None
-            for key, kind in ((str(code or "").upper(), "sku"), (loose_key(ln["description"]), "name"),
-                              (loose_key(name), "name")):
-                if book and key and key in book[kind] and book[kind][key][0] > 0:
-                    qn, idr = book[kind][key]
-                    unit, source = idr / qn, "po"
-                    break
+            # By SKU, then by name. A SKU carried by supplier PO lines for two
+            # different parts is ambiguous — their prices aren't averaged;
+            # the name decides instead.
+            for key, kind in ((str(code or "").upper(), "sku"), (str(ln["sku"] or "").upper(), "sku"),
+                              (loose_key(ln["description"]), "name"), (loose_key(name), "name")):
+                if not (book and key and key in book[kind] and book[kind][key][0] > 0):
+                    continue
+                qn, idr, names, pos = book[kind][key]
+                if kind == "sku" and len(names - {""}) > 1:
+                    continue
+                unit, source, refs = idr / qn, "po", sorted(pos)
+                break
             if unit is None and item is not None and float(item.unit_cost or 0) > 0:
                 cur = (item.cost_currency or "IDR").upper()
                 rate = 1.0 if cur == "IDR" else (float(item.cost_fx_rate) if item.cost_fx_rate else None)
@@ -232,6 +245,8 @@ async def build(db: AsyncSession, start: date, end: date, *,
                    "note": note or None, "type": "Faktur Penjualan",
                    "qty": ln["qty"], "uom": ln["uom"], "sales": _r(sales), "cost": _r(cost),
                    "profit": _r(sales - cost), "cost_source": source,
+                   # The supplier POs the cost came from, to check it against.
+                   "cost_ref": refs,
                    "unit_cost": _r(unit) if unit is not None else None}
             it["rows"].append(row)
             for k in ("qty", "sales", "cost", "profit"):

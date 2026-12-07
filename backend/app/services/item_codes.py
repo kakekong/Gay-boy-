@@ -64,11 +64,26 @@ async def fill_item_codes(db: AsyncSession, rows: list[dict], project,
                     codes.setdefault(_key(ln.get("description") or ln.get("name")),
                                      ln.get("sku"))
     same_shape = by_position and len(quote_rows) == len(rows)
+    # The positional fallback trusts that the lines are in the quotation's
+    # order. When they were rearranged, the quotation line at this position
+    # is another line of this document — taking its code files the line as
+    # a different part (the sales report then priced a connecting link as a
+    # roller chain). So a position is used only when the quotation line there
+    # isn't, by name, some other line here, and its code isn't one another
+    # line already carries by name.
+    names = [_key(r.get("description")) for r in rows]
+    by_name = {codes.get(n) for n in names if codes.get(n)}
     out = []
     for i, r in enumerate(rows):
         r = dict(r)
         if not r.get("sku"):
-            r["sku"] = codes.get(_key(r.get("description"))) or (
-                quote_rows[i].get("sku") if same_shape else None)
+            got = codes.get(names[i])
+            if not got and same_shape:
+                q = quote_rows[i]
+                qn = _key(q.get("description"))
+                elsewhere = qn and qn != names[i] and qn in names
+                if q.get("sku") and not elsewhere and q.get("sku") not in by_name:
+                    got = q.get("sku")
+            r["sku"] = got
         out.append(r)
     return out
