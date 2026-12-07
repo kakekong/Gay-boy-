@@ -325,6 +325,9 @@ async def plan(db: AsyncSession, customer_ids: list[UUID] | None = None,
                                  user_id=user.id if user else None,
                                  notes=f"Code {old} → {new} (reorganized by entry date)"))
     await db.flush()
+    # Then every document line the exact rewrite couldn't see — other
+    # spellings, codes from an earlier reorganize, numbers now reused.
+    result["synced"] = await sync_document_codes(db, write=True)
     return result
 
 
@@ -406,6 +409,7 @@ async def rename_item(db: AsyncSession, item, new_sku: str, *, user=None) -> dic
                              user_id=user.id if user else None,
                              notes=f"Code {old} → {new}"))
     await db.flush()
+    await sync_document_codes(db, write=True)
     return {"sku": new, "was": old, "documents": documents}
 
 
@@ -460,3 +464,122 @@ async def lookup(db: AsyncSession, customer_id, name: str | None,
         InventoryItem.customer_id == (customer_id if isinstance(customer_id, UUID)
                                       else UUID(str(customer_id)))))).all()
     return ItemIndex(own).find((sku or "").strip() or None, name)
+
+
+# ─── Bringing documents up to the current codes ──────────────────────────────
+#
+# A reorganize rewrites the lines carrying the codes it changes, as they are
+# spelled. Lines it can't see keep old numbers: a code typed another way
+# (mtp-010), one left from an earlier reorganize, a document written before
+# the part had a code. And a number freed by a renumbering is given to
+# another part — so a line still carrying a part's OLD code now names a
+# DIFFERENT part (a connecting link's old MTP-0010 is now the roller chain's
+# code, and the sales report priced the link as a chain).
+#
+# This walks every document line against the catalogue as it is now:
+#   * a code that is a part's current code, spelled another way → that code;
+#   * a code that is only an OLD code (an alias) of one part → its current code;
+#   * a current code whose line names, by its exact name, a different part
+#     that used to have this code → that part's current code (the reused
+#     number above);
+#   * no code, and a name that is exactly one part's name → that part's code.
+# The code stays first; the name only settles what the code can't.
+
+async def sync_document_codes(db: AsyncSession, *, write: bool) -> dict:
+    from app.models.inventory import InventoryItem
+    from app.models.quotation import Quotation, QuotationItem
+    from app.services.inventory_merge import _model
+    from app.services.stock_sync import _key
+
+    items = (await db.scalars(select(InventoryItem))).all()
+    current: dict[str, object] = {}
+    current_canon: dict[str, object] = {}
+    old: dict[str, set] = defaultdict(set)
+    names: dict[str, set] = defaultdict(set)
+    for i in items:
+        s = (i.sku or "").strip()
+        if s:
+            current[s] = i
+            c = canonical(s)
+            if c:
+                current_canon.setdefault(c, i)
+        names[_key(i.name)].add(i)
+    for i in items:
+        for a in (i.aliases or []):
+            s = (a.get("sku") or "").strip()
+            if s:
+                old[s].add(i)
+                c = canonical(s)
+                if c:
+                    old[c].add(i)
+            if a.get("name"):
+                names[_key(a["name"])].add(i)
+
+    def was(item, code: str) -> bool:
+        """Did this part carry `code` before (in any spelling)?"""
+        c = canonical(code)
+        for a in (item.aliases or []):
+            s = (a.get("sku") or "").strip()
+            if s and (s == code or (c and canonical(s) == c)):
+                return True
+        return False
+
+    def target(sku: str | None, desc: str | None) -> tuple[str | None, str | None]:
+        """(the code the line should carry, why) — (None, None) to leave it."""
+        s = (sku or "").strip()
+        hits = names.get(_key(desc)) if desc else None
+        named = next(iter(hits)) if hits and len(hits) == 1 else None
+        if s:
+            cur = current.get(s) or current_canon.get(canonical(s) or "")
+            if cur is not None:
+                if named is not None and named is not cur and was(named, s):
+                    return named.sku, "reused"
+                if s != cur.sku:
+                    return cur.sku, "spelling"
+                return None, None
+            owners = old.get(s) or old.get(canonical(s) or "") or set()
+            if len(owners) == 1:
+                return next(iter(owners)).sku, "old"
+            if named is not None and named in owners:
+                return named.sku, "old"
+            return None, None
+        if named is not None and (named.sku or "").strip():
+            return named.sku, "filled"
+        return None, None
+
+    documents: list[dict] = []
+    counts: dict[str, int] = defaultdict(int)
+    for path, label, link in _docs():
+        M = _model(path)
+        for doc in (await db.scalars(select(M))).all():
+            lines = [dict(x) if isinstance(x, dict) else x for x in (doc.items or [])]
+            n = 0
+            for ln in lines:
+                if not isinstance(ln, dict):
+                    continue
+                new, why = target(ln.get("sku"), ln.get("description") or ln.get("name"))
+                if new and new != ln.get("sku"):
+                    ln["sku"] = new
+                    counts[why] += 1
+                    n += 1
+            if not n:
+                continue
+            if write:
+                doc.items = lines
+            documents.append({"type": label, "number": getattr(doc, "number", None) or str(doc.id)[:8],
+                              "link": link(doc), "lines": n})
+    per_q: dict = defaultdict(int)
+    for it in (await db.scalars(select(QuotationItem))).all():
+        new, why = target(it.sku, it.description)
+        if new and new != it.sku:
+            counts[why] += 1
+            per_q[it.quotation_id] += 1
+            if write:
+                it.sku = new
+    for qid, n in per_q.items():
+        q = await db.get(Quotation, qid)
+        documents.append({"type": "Quotation", "number": q.number if q else str(qid)[:8],
+                          "link": f"/quotations/{qid}", "lines": n})
+    if write:
+        await db.flush()
+    return {"documents": documents, "lines": sum(counts.values()), "why": dict(counts)}

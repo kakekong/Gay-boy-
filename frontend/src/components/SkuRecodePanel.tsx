@@ -17,6 +17,11 @@ interface Plan {
   documents: { type: string; number: string; link: string | null; lines: number }[];
 }
 
+interface SyncPlan {
+  documents: { type: string; number: string; link: string | null; lines: number }[];
+  lines: number; why: Record<string, number>;
+}
+
 const errText = (e: any, fallback: string) =>
   e?.response?.data?.errors?.[0]?.message ?? e?.response?.data?.detail ?? fallback;
 
@@ -65,8 +70,23 @@ export function SkuRecodePanel({ onClose }: { onClose: () => void }) {
       setDone(d); setPreview(null); setErr(null);
       qc.invalidateQueries({ queryKey: ["inventory"] });
       qc.invalidateQueries({ queryKey: ["inventory-recode"] });
+      qc.invalidateQueries({ queryKey: ["inventory-recode-sync"] });
     },
     onError: (e) => setErr(errText(e, t("Couldn't renumber", "Gagal menomori ulang"))),
+  });
+  // Older documents still carrying an outdated code: another spelling, a
+  // code from before a reorganize, or a number since given to another part.
+  const stale = useQuery({
+    queryKey: ["inventory-recode-sync"],
+    queryFn: () => api.get("/inventory/recode/sync").then((r) => r.data as SyncPlan),
+  });
+  const sync = useMutation({
+    mutationFn: () => api.post("/inventory/recode/sync").then((r) => r.data as SyncPlan),
+    onSuccess: () => {
+      setErr(null);
+      qc.invalidateQueries({ queryKey: ["inventory-recode-sync"] });
+    },
+    onError: (e) => setErr(errText(e, t("Couldn't update the documents", "Gagal memperbarui dokumen"))),
   });
   const saveCode = useMutation({
     mutationFn: ({ id, c }: { id: string; c: string }) => api.post(`/customers/${id}/sku-code`, { code: c }),
@@ -102,6 +122,43 @@ export function SkuRecodePanel({ onClose }: { onClose: () => void }) {
           <CheckCircle2 size={14} />
           {t(`Renumbered ${done.renamed} parts; ${done.documents} documents now carry the new codes.`,
              `${done.renamed} barang dinomori ulang; ${done.documents} dokumen kini memakai kode baru.`)}
+        </div>
+      )}
+
+      {/* Older documents brought to the current codes. */}
+      {stale.data && (
+        <div className={clsx("mx-5 mt-3 rounded-lg border px-3 py-2 text-sm",
+          stale.data.lines ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800")}>
+          {stale.data.lines ? (
+            <div className="space-y-2">
+              <div>
+                {t(`${stale.data.lines} line(s) on ${stale.data.documents.length} older document(s) still carry an outdated code`,
+                   `${stale.data.lines} baris di ${stale.data.documents.length} dokumen lama masih memakai kode usang`)}
+                <span className="text-xs">
+                  {" — "}{[
+                    stale.data.why.reused ? t(`${stale.data.why.reused} with a number now given to another part`, `${stale.data.why.reused} dengan nomor yang kini milik barang lain`) : null,
+                    stale.data.why.old ? t(`${stale.data.why.old} with a code from before a reorganize`, `${stale.data.why.old} dengan kode sebelum dirapikan`) : null,
+                    stale.data.why.spelling ? t(`${stale.data.why.spelling} spelled another way`, `${stale.data.why.spelling} dengan ejaan lain`) : null,
+                    stale.data.why.filled ? t(`${stale.data.why.filled} with no code, named exactly like a part`, `${stale.data.why.filled} tanpa kode, namanya persis nama barang`) : null,
+                  ].filter(Boolean).join(" · ")}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {stale.data.documents.slice(0, 12).map((d, i) => (
+                  d.link ? <Link key={i} to={d.link} className="chip bg-white text-ink-700 hover:underline">{d.type} {d.number} · {d.lines}</Link>
+                    : <span key={i} className="chip bg-white text-ink-700">{d.type} {d.number} · {d.lines}</span>
+                ))}
+                {stale.data.documents.length > 12 && <span className="muted">+{stale.data.documents.length - 12}</span>}
+              </div>
+              <button className="btn-primary" disabled={sync.isPending} onClick={() => sync.mutate()}>
+                {sync.isPending ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                {t("Bring them up to the current codes", "Perbarui ke kode sekarang")}
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2"><CheckCircle2 size={14} />
+              {t("Every document carries its part's current code.", "Semua dokumen memakai kode barang yang sekarang.")}</div>
+          )}
         </div>
       )}
 

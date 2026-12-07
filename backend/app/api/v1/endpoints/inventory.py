@@ -422,6 +422,28 @@ async def recode_preview_for(payload: RecodeIn, db: AsyncSession = Depends(get_d
     return await plan(db, payload.customer_ids)
 
 
+@router.get("/recode/sync", dependencies=[Depends(_merger)])
+async def recode_sync_preview(db: AsyncSession = Depends(get_db)):
+    """Document lines still carrying an outdated code — another spelling, a
+    code from before a reorganize, or a number now given to another part —
+    and the current code each would take. Nothing is changed."""
+    from app.services.sku_codes import sync_document_codes
+    return await sync_document_codes(db, write=False)
+
+
+@router.post("/recode/sync", dependencies=[Depends(_merger)])
+async def recode_sync(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Bring every document line to the part's current code."""
+    from app.core.audit import record as audit_record
+    from app.services.sku_codes import sync_document_codes
+    res = await sync_document_codes(db, write=True)
+    await audit_record(db, actor=user, action="inventory.recode_sync", entity="inventory_item",
+                       entity_id=None, after={"lines": res["lines"], "documents": len(res["documents"]),
+                                              "why": res["why"]})
+    await db.commit()
+    return res
+
+
 @router.post("/recode", dependencies=[Depends(_merger)])
 async def recode(payload: RecodeIn, db: AsyncSession = Depends(get_db),
                  user: User = Depends(get_current_user)):
@@ -436,7 +458,8 @@ async def recode(payload: RecodeIn, db: AsyncSession = Depends(get_db),
                               "renamed": res["renaming"],
                               "documents": len(res["documents"])})
     await db.commit()
-    return {"renamed": res["renaming"], "documents": len(res["documents"])}
+    return {"renamed": res["renaming"], "documents": len(res["documents"]),
+            "synced_lines": (res.get("synced") or {}).get("lines", 0)}
 
 
 # Declared above `/{item_id}` — "reconcile" is a valid-looking UUID path

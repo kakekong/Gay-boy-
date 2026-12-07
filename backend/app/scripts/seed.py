@@ -975,6 +975,19 @@ async def ensure_schema() -> None:
                 "INSERT INTO data_fixes (key) VALUES ('hpp_leftover_kept_in_stock')"))
             await db.commit()
             print(f"HPP: leftover kept in stock: {res}")
+        # A reorganize only rewrote lines spelling its old codes exactly:
+        # older documents kept other spellings, codes from an earlier
+        # reorganize, and numbers since given to another part. Bring every
+        # document line to the part's current code once
+        # (sku_codes.sync_document_codes); reorganizing runs it from now on.
+        if not await db.scalar(text(
+                "SELECT 1 FROM data_fixes WHERE key = 'document_codes_synced'")):
+            from app.services.sku_codes import sync_document_codes
+            res = await sync_document_codes(db, write=True)
+            await db.execute(text(
+                "INSERT INTO data_fixes (key) VALUES ('document_codes_synced')"))
+            await db.commit()
+            print(f"Document codes synced: {res['lines']} line(s) on {len(res['documents'])} document(s) {res['why']}")
         # 720101 became the computed Laba/Rugi Tahun Berjalan: the exchange
         # differences posted to it move to 7200-04, where they go from now on.
         if not await db.scalar(text(
