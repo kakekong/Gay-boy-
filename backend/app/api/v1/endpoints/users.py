@@ -300,29 +300,36 @@ async def employee_stats(
             Customer.sales_pic_id == user_id, Customer.is_deleted.is_(False)
         )
     ) or 0
+    # Every sales figure on the page follows the customer's current
+    # salesperson — the same rule as the Projects / POs list and commission.
+    # A quotation keeps the name it was written under when its customer is
+    # handed to someone else (unless "move open work" was ticked), so going
+    # by the quotation's own name made Won and Won revenue disagree with the
+    # projects listed underneath.
+    mine = select(Customer.id).where(Customer.sales_pic_id == user_id).scalar_subquery()
+    in_mine = Quotation.customer_id.in_(mine)
     quotations_count = await db.scalar(
-        select(func.count(Quotation.id)).where(Quotation.sales_pic_id == user_id)
+        select(func.count(Quotation.id)).where(in_mine)
     ) or 0
     won = await db.scalar(
-        select(func.count(Quotation.id)).where(
-            Quotation.sales_pic_id == user_id, Quotation.status.in_(("won", "partially_won"))
-        )
+        select(func.count(Quotation.id)).where(in_mine, Quotation.status.in_(("won", "partially_won")))
     ) or 0
     lost = await db.scalar(
-        select(func.count(Quotation.id)).where(
-            Quotation.sales_pic_id == user_id, Quotation.status == "lost"
-        )
+        select(func.count(Quotation.id)).where(in_mine, Quotation.status == "lost")
     ) or 0
     pipeline_value = await db.scalar(
         select(func.coalesce(func.sum(Quotation.total), 0)).where(
-            Quotation.sales_pic_id == user_id,
+            in_mine,
             Quotation.status.in_(["draft", "pending_approval", "approved", "sent"]),
         )
     )
+    # What the won deals were ordered for — the customer POs behind the
+    # projects, before PPN — so it is the Projects / POs total. A quotation's
+    # own total carries PPN and, ordered in batches, isn't one job's value.
     won_revenue = await db.scalar(
-        select(func.coalesce(func.sum(won_value()), 0)).where(
-            Quotation.sales_pic_id == user_id, Quotation.status.in_(("won", "partially_won"))
-        )
+        select(func.coalesce(func.sum(Project.po_value), 0))
+        .join(Customer, Project.customer_id == Customer.id)
+        .where(Customer.sales_pic_id == user_id, Project.is_deleted.is_(False))
     )
     activities_30d = await db.scalar(
         select(func.count(Activity.id)).where(
@@ -485,10 +492,11 @@ async def employee_quotations(
     status_eq: str | None = None,
     limit: int | None = None,
 ):
+    # The customer's current salesperson, like the rest of the page.
     stmt = (
         select(Quotation, Customer)
         .join(Customer, Quotation.customer_id == Customer.id)
-        .where(Quotation.sales_pic_id == user_id)
+        .where(Customer.sales_pic_id == user_id)
         .order_by(Quotation.created_at.desc())
         .limit(limit)
     )

@@ -401,7 +401,11 @@ export default function EmployeeDetailPage() {
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <KpiCard label={T("Customers")}     value={stats.data?.customers ?? "—"}      icon={Users}       accent="brand" />
         <KpiCard label={T("Quotations")}    value={stats.data?.quotations ?? "—"}     icon={FileText}    accent="violet" />
-        <KpiCard label={T("Won")}           value={stats.data?.won ?? "—"}            icon={Trophy}      accent="emerald" />
+        <KpiCard label={T("Won")}           value={stats.data?.won ?? "—"}            icon={Trophy}      accent="emerald"
+          hint={stats.data && stats.data.projects_total !== stats.data.won
+            ? t(`→ ${stats.data.projects_total} project(s) — a quotation ordered in batches is one project per PO`,
+                `→ ${stats.data.projects_total} proyek — penawaran yang dipesan bertahap jadi satu proyek per PO`)
+            : undefined} />
         <KpiCard label={T("Lost")}          value={stats.data?.lost ?? "—"}           icon={Frown}       accent="red" />
         <KpiCard
           label={T("Win rate")}
@@ -411,6 +415,7 @@ export default function EmployeeDetailPage() {
         <KpiCard
           label={T("Won revenue")}
           value={stats.data ? idr(stats.data.won_revenue) : "—"}
+          hint={t("Customer POs, before PPN — the Projects / POs total", "PO pelanggan, sebelum PPN — total Proyek / PO")}
           icon={Wallet} accent="emerald"
         />
       </div>
@@ -457,7 +462,7 @@ export default function EmployeeDetailPage() {
             <div className="font-semibold flex items-center gap-2">
               <FileText size={15} /> {T("Quotations")}</div>
             <div className="text-xs muted">
-              {(quotations.data ?? []).length} {T("document(s) authored by")}{" "}{e.full_name}
+              {(quotations.data ?? []).length} {t(`document(s) for ${e.full_name}'s customers`, `dokumen untuk pelanggan ${e.full_name}`)}
             </div>
           </div>
         </div>
