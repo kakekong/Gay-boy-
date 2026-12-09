@@ -18,6 +18,7 @@ from app.api.v1.endpoints import (
     chat,
     comments,
     commissions,
+    customer_site_parts,
     custom_roles,
     customer_pos,
     customers,
@@ -58,6 +59,7 @@ api_router.include_router(users.router, prefix="/users", tags=["users"])
 api_router.include_router(employees.router, prefix="/employees", tags=["employees"])
 api_router.include_router(commissions.router, prefix="/commissions", tags=["commission"])
 api_router.include_router(customers.router, prefix="/customers", tags=["crm"])
+api_router.include_router(customer_site_parts.router, prefix="/customers", tags=["crm"])
 api_router.include_router(customer_pos.router, prefix="/customer-pos", tags=["customer-pos"])
 api_router.include_router(quotations.router, prefix="/quotations", tags=["quotation"])
 api_router.include_router(approvals.router, prefix="/approvals", tags=["approval"])

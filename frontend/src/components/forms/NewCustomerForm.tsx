@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2, ChevronLeft, ChevronRight, Check, Plus, Trash2, Star,
@@ -6,6 +6,10 @@ import {
 import clsx from "clsx";
 import { api } from "@/api/client";
 import { useT, T } from "@/store/lang";
+import {
+  SitePartsEditor, fromDraft, sitePartsKey, toDraft, useSiteParts,
+  type DraftStation,
+} from "@/components/SiteParts";
 
 const INDUSTRIES = [
   "mining", "pltu", "fertilizer", "sugar", "cement",
@@ -40,14 +44,64 @@ interface Props {
    *  here (stage moves have their own approval flow) and extra contacts
    *  are managed by the Contacts card on the customer page. */
   customer?: any;
+  /** Open on this step (1-based) — the Installed parts card opens step 3. */
+  initialStep?: number;
+  /** Tells the page which step shows, so it can widen the window for the
+   *  parts table. */
+  onStepChange?: (key: StepKey) => void;
 }
 
-export function NewCustomerForm({ onClose, customer }: Props) {
+export type StepKey = "basic" | "contacts" | "parts" | "tax";
+
+export function NewCustomerForm({ onClose, customer, initialStep, onStepChange }: Props) {
   const t = useT();
   const qc = useQueryClient();
   const editing = !!customer;
+  // Installed parts is a step of Edit only: a file needs the customer saved.
+  const steps: StepKey[] = editing ? ["basic", "contacts", "parts", "tax"] : ["basic", "contacts", "tax"];
+  const last = steps.length;
 
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<number>(Math.min(Math.max(initialStep ?? 1, 1), last));
+  const current = steps[step - 1];
+  useEffect(() => { onStepChange?.(current); }, [current]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Installed parts (edit only) ──
+  const siteParts = useSiteParts(customer?.id ?? "", editing);
+  const [draft, setDraft] = useState<DraftStation[] | null>(null);
+  const [savedSnap, setSavedSnap] = useState<string>("");
+  useEffect(() => {
+    if (draft === null && siteParts.data) {
+      const d = toDraft(siteParts.data);
+      setDraft(d);
+      const p = fromDraft(d, t);
+      setSavedSnap("parts" in p ? JSON.stringify(p.parts) : "");
+    }
+  }, [siteParts.data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Save the parts table if it changed. Resolves to the saved type ids. */
+  async function saveParts(): Promise<Set<string> | null> {
+    if (!editing || draft === null) return new Set();
+    const p = fromDraft(draft, t);
+    if ("error" in p) {
+      setStep(steps.indexOf("parts") + 1);
+      setErr(p.error);
+      return null;
+    }
+    const ids = new Set<string>(p.parts.flatMap((x: any) => x.types.map((ty: any) => ty.id)));
+    const snap = JSON.stringify(p.parts);
+    if (snap === savedSnap) return ids;
+    try {
+      await api.put(`/customers/${customer.id}/site-parts`, { parts: p.parts });
+      setSavedSnap(snap);
+      qc.invalidateQueries({ queryKey: sitePartsKey(customer.id) });
+      return ids;
+    } catch (e: any) {
+      setStep(steps.indexOf("parts") + 1);
+      setErr(e?.response?.data?.errors?.[0]?.message ?? e?.response?.data?.detail
+        ?? t("Couldn't save the parts table", "Gagal menyimpan tabel part"));
+      return null;
+    }
+  }
   const [basic, setBasic] = useState({
     company_name: customer?.company_name ?? "",
     industry: customer?.industry ?? "mining",
@@ -72,8 +126,10 @@ export function NewCustomerForm({ onClose, customer }: Props) {
   const [err, setErr] = useState<string | null>(null);
 
   const create = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (editing) {
+        // The parts table first: if it can't be saved, nothing is.
+        if ((await saveParts()) === null) throw { handled: true };
         // Stage is deliberately excluded — the pipeline has its own
         // approval-gated flow on the customer page.
         const { stage: _stage, ...rest } = basic;
@@ -112,6 +168,7 @@ export function NewCustomerForm({ onClose, customer }: Props) {
       onClose();
     },
     onError: (e: any) => {
+      if (e?.handled) return;
       setErr(
         e?.response?.data?.errors?.[0]?.message
           ?? e?.response?.data?.detail
@@ -124,15 +181,13 @@ export function NewCustomerForm({ onClose, customer }: Props) {
 
   function next() {
     setErr(null);
-    // No required-field gates between steps — users can browse all three
-    // panels freely. Validation only happens when Create is clicked.
-    if (step === 1) setStep(2);
-    else if (step === 2) setStep(3);
+    // No required-field gates between steps — users can browse every
+    // panel freely. Validation only happens when Create/Save is clicked.
+    setStep((n) => Math.min(n + 1, last));
   }
   function back() {
     setErr(null);
-    if (step === 3) setStep(2);
-    else if (step === 2) setStep(1);
+    setStep((n) => Math.max(n - 1, 1));
   }
   function submit() {
     setErr(null);
@@ -154,17 +209,19 @@ export function NewCustomerForm({ onClose, customer }: Props) {
     setContacts((cs) => cs.filter((_, i) => i !== idx));
   }
 
-  const labels = [
-    t("Basic info", "Data dasar"),
-    t("Contacts (PIC)", "Kontak (PIC)"),
-    t("Tax info", "Data pajak"),
-  ];
+  const LABEL: Record<StepKey, string> = {
+    basic: t("Basic info", "Data dasar"),
+    contacts: t("Contacts (PIC)", "Kontak (PIC)"),
+    parts: t("Installed parts", "Part terpasang"),
+    tax: t("Tax info", "Data pajak"),
+  };
+  const labels = steps.map((k) => LABEL[k]);
 
   return (
     <div className="space-y-4">
-      <Stepper step={step} labels={labels} />
+      <Stepper step={step} labels={labels} onPick={editing ? (n) => { setErr(null); setStep(n); } : undefined} />
 
-      {step === 1 && (
+      {current === "basic" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <Field label={t("Company name *", "Nama perusahaan *")}>
             <input className="input" required value={basic.company_name}
@@ -221,7 +278,7 @@ export function NewCustomerForm({ onClose, customer }: Props) {
         </div>
       )}
 
-      {step === 2 && editing && (
+      {current === "contacts" && editing && (
         <div className="rounded-xl border border-dashed border-ink-200 p-6 text-center text-sm muted">
           {t(
             "The primary PIC is edited in step 1. Additional contacts (and their ID cards) are managed on the customer page's Contacts card — edits there apply instantly.",
@@ -229,7 +286,7 @@ export function NewCustomerForm({ onClose, customer }: Props) {
           )}
         </div>
       )}
-      {step === 2 && !editing && (
+      {current === "contacts" && !editing && (
         <div className="space-y-3">
           <div className="text-sm muted">
             {t(
@@ -314,7 +371,20 @@ export function NewCustomerForm({ onClose, customer }: Props) {
         </div>
       )}
 
-      {step === 3 && (
+      {current === "parts" && (
+        draft === null ? (
+          <div className="py-8 text-center text-sm muted flex items-center justify-center gap-2">
+            {siteParts.isError
+              ? (siteParts.error as any)?.response?.data?.errors?.[0]?.message
+                ?? t("Couldn't load the parts table.", "Gagal memuat tabel part.")
+              : <><Loader2 size={14} className="animate-spin" /> {t("Loading…", "Memuat…")}</>}
+          </div>
+        ) : (
+          <SitePartsEditor value={draft} onChange={setDraft} saveNow={saveParts} />
+        )
+      )}
+
+      {current === "tax" && (
         <div className="space-y-3">
           <div className="text-sm muted">
             {t(
@@ -383,11 +453,14 @@ export function NewCustomerForm({ onClose, customer }: Props) {
               <ChevronLeft size={14} /> {t("Back", "Kembali")}
             </button>
           )}
-          {step < 3 ? (
-            <button type="button" className="btn-primary" onClick={next}>
+          {step < last && (
+            <button type="button" className={editing ? "btn-ghost" : "btn-primary"} onClick={next}>
               {t("Next", "Lanjut")} <ChevronRight size={14} />
             </button>
-          ) : (
+          )}
+          {/* Editing saves from any step — changing the parts table
+              shouldn't mean clicking through the tax page. */}
+          {(editing || step === last) && (
             <button
               type="button"
               className="btn-primary"
@@ -410,15 +483,18 @@ export function NewCustomerForm({ onClose, customer }: Props) {
   );
 }
 
-function Stepper({ step, labels }: { step: 1 | 2 | 3; labels: string[] }) {
+function Stepper({ step, labels, onPick }: {
+  step: number; labels: string[]; onPick?: (n: number) => void;
+}) {
   return (
-    <ol className="flex items-center gap-2">
+    <ol className="flex items-center gap-2 flex-wrap">
       {labels.map((label, i) => {
-        const n = (i + 1) as 1 | 2 | 3;
+        const n = i + 1;
         const active = n === step;
         const done = n < step;
         return (
-          <li key={label} className="flex items-center gap-2">
+          <li key={label} className={clsx("flex items-center gap-2", onPick && "cursor-pointer")}
+            onClick={onPick ? () => onPick(n) : undefined}>
             <div className={clsx(
               "h-7 w-7 grid place-items-center rounded-full text-xs font-semibold border",
               done ? "bg-brand-600 text-white border-brand-600"
@@ -435,7 +511,7 @@ function Stepper({ step, labels }: { step: 1 | 2 | 3; labels: string[] }) {
             )}>
               {T(label)}
             </span>
-            {n < 3 && (
+            {n < labels.length && (
               <span className={clsx("w-6 h-px",
                 done ? "bg-brand-400" : "bg-ink-200")} />
             )}

@@ -102,6 +102,41 @@ class CustomerContact(Base, UUIDPK, TimestampMixin):
     contact_group: Mapped[str | None] = mapped_column(String(20))
 
 
+class CustomerSitePart(Base, UUIDPK, TimestampMixin):
+    """One part fitted at a station on the customer's plant — the Feeder's
+    chain, the Reclaimer's sprocket — with how many, how long it lasts and
+    when it was last changed. A part comes in one or more types below."""
+    __tablename__ = "customer_site_parts"
+
+    customer_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("customers.id", ondelete="CASCADE"),
+        index=True, nullable=False,
+    )
+    station: Mapped[str] = mapped_column(String(120), nullable=False)
+    part: Mapped[str] = mapped_column(String(200), nullable=False)
+    qty: Mapped[float | None] = mapped_column(Numeric(14, 3))
+    unit: Mapped[str | None] = mapped_column(String(20))
+    life_time: Mapped[str | None] = mapped_column(String(120))
+    last_change: Mapped[date | None] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(Text)
+    sort_order: Mapped[int] = mapped_column(default=0, nullable=False)
+    updated_by: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+
+
+class CustomerSitePartType(Base, UUIDPK, TimestampMixin):
+    """A type of a site part ("Type 1"): the things it is made of, one per
+    line, plus files and links (attachments, owner `customer_part_type`)."""
+    __tablename__ = "customer_site_part_types"
+
+    part_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("customer_site_parts.id", ondelete="CASCADE"),
+        index=True, nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    items: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    sort_order: Mapped[int] = mapped_column(default=0, nullable=False)
+
+
 class Activity(Base, UUIDPK, TimestampMixin):
     __tablename__ = "activities"
 

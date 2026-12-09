@@ -20,6 +20,7 @@ import { NewQuotationForm } from "@/components/forms/NewQuotationForm";
 import { AttachmentsSection } from "@/components/AttachmentsSection";
 import { SubmitCustomerPOModal } from "@/components/SubmitCustomerPOModal";
 import { ContactsSection } from "@/components/ContactsSection";
+import { SitePartsCard } from "@/components/SiteParts";
 import { AssignSalesDialog, repHintLabel } from "@/components/AssignSalesDialog";
 import { useT, t as tt, T, locale } from "@/store/lang";
 
@@ -196,6 +197,10 @@ export default function CustomerDetailPage() {
   // it moved through — the reasons from stage-move requests + direct moves.
   const [historyStage, setHistoryStage] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  // Which step the Edit form opens on, and which it shows (the parts table
+  // gets a wider window).
+  const [editStart, setEditStart] = useState(1);
+  const [editWide, setEditWide] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const stageHistory = useQuery({
     queryKey: ["customer-stage-history", id],
@@ -368,7 +373,7 @@ export default function CustomerDetailPage() {
           <div className="flex gap-2 flex-wrap">
             <button
               className="btn-ghost"
-              onClick={() => setEditOpen(true)}
+              onClick={() => { setEditStart(1); setEditOpen(true); }}
               title={t(
                 "Edit this customer — same form as when it was created, pre-filled (basics, addresses, tax info).",
                 "Edit pelanggan ini — form yang sama seperti saat dibuat, sudah terisi (data dasar, alamat, data pajak).",
@@ -418,6 +423,14 @@ export default function CustomerDetailPage() {
 
       {/* Multiple PICs / contacts — right below the header */}
       <ContactsSection customerId={id!} />
+
+      {/* What's fitted at their plant, station by station — between the
+          people and the price requests. Edited in step 3 of Edit. */}
+      <SitePartsCard
+        customerId={id!}
+        canEdit={me?.role !== "sales" || c.sales_pic_id === me?.id}
+        onEdit={() => { setEditStart(3); setEditOpen(true); }}
+      />
 
       {/* Price requests — filed BEFORE the quotation so purchasing can
           cost it and the director can set the sell price. Sitting above
@@ -763,8 +776,10 @@ export default function CustomerDetailPage() {
           open={editOpen}
           onClose={() => setEditOpen(false)}
           title={`${t("Edit customer", "Edit pelanggan")} — ${c.company_name}`}
+          size={editWide ? "xl" : "lg"}
         >
-          <NewCustomerForm customer={c} onClose={() => setEditOpen(false)} />
+          <NewCustomerForm customer={c} onClose={() => setEditOpen(false)}
+            initialStep={editStart} onStepChange={(k) => setEditWide(k === "parts")} />
         </Modal>
       )}
 

@@ -24,6 +24,7 @@ ALLOWED_OWNERS = {
     "supplier_po", "customer_po", "invoice", "delivery_order",
     "customer_contact", "employee", "price_request", "daily_log",
     "supplier", "supplier_contact", "supplier_price_request",
+    "customer_part_type",
 }
 MAX_FILE_SIZE_MB = 20
 
@@ -90,6 +91,14 @@ def _attachment_visible_to(owner_type: str, role: Role) -> bool:
         return role in (
             Role.SALES, Role.ADMIN, Role.MANAGER, Role.DIRECTOR, Role.FINANCE,
         )
+    if owner_type == "customer_part_type":
+        # Drawings, spec sheets and links for a part fitted at the customer's
+        # plant (Installed parts card). The customer's audience, plus
+        # purchasing, who source the replacement from them.
+        return role in (
+            Role.SALES, Role.ADMIN, Role.MANAGER, Role.DIRECTOR, Role.FINANCE,
+            Role.PURCHASING,
+        )
     if owner_type == "employee":
         # Personnel docs — KTP, employment contract, NPWP (tax id), BPJS
         # (social-security id). HR files them; management/finance may view.
@@ -145,6 +154,12 @@ async def _sales_owns_attachment(db: AsyncSession, me: User,
         if not po:
             return False
         cust = await db.get(Customer, po.customer_id) if po.customer_id else None
+        return bool(cust and cust.sales_pic_id == me.id)
+    if owner_type == "customer_part_type":
+        from app.models.crm import CustomerSitePart, CustomerSitePartType
+        t = await db.get(CustomerSitePartType, owner_id)
+        part = await db.get(CustomerSitePart, t.part_id) if t else None
+        cust = await db.get(Customer, part.customer_id) if part else None
         return bool(cust and cust.sales_pic_id == me.id)
     return True
 
@@ -267,6 +282,18 @@ async def _daily_log_read_ok(db: AsyncSession, me: User, owner_id) -> bool:
     if log.user_id == me.id:
         return True
     return Role(me.role) in (Role.HR, Role.MANAGER, Role.DIRECTOR)
+
+
+async def _part_type_exists(db: AsyncSession, owner_type: str, owner_id) -> None:
+    """A file for an installed-part type needs the type saved first — the
+    Edit form saves the table before it uploads — or it would hang on
+    nothing and never show."""
+    if owner_type != "customer_part_type":
+        return
+    from app.models.crm import CustomerSitePartType
+    if not await db.get(CustomerSitePartType, owner_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                            "Save the parts table first, then attach.")
 
 
 def _safe_filename(name: str) -> str:
@@ -421,6 +448,7 @@ async def upload_attachment(
     if not await _sales_owns_attachment(db, me, owner_type, owner_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Not your customer's record")
+    await _part_type_exists(db, owner_type, owner_id)
     if owner_type == "daily_log":
         # Only the log's owner may attach to it (overseers can read, not add).
         from app.models.daily_log import DailyLog
@@ -501,6 +529,7 @@ async def add_link(
                                         payload.owner_id):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Not your customer's record")
+    await _part_type_exists(db, payload.owner_type, payload.owner_id)
     if payload.owner_type == "daily_log":
         from app.models.daily_log import DailyLog
         log = await db.get(DailyLog, payload.owner_id)

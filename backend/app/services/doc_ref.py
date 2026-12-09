@@ -144,6 +144,17 @@ async def _resolve(db: AsyncSession, owner_type: str, owner_id: object,
         parent = await _lookup(db, Customer, row.customer_id)
         return (parent.company_name, row.name) if parent else row.name
 
+    if owner_type == "customer_part_type":
+        # Company / station / part / type — how the Installed parts card reads.
+        from app.models.crm import Customer, CustomerSitePart, CustomerSitePartType
+        row = await _lookup(db, CustomerSitePartType, owner_id)
+        part = await _lookup(db, CustomerSitePart, row.part_id) if row else None
+        if not part:
+            return None
+        parent = await _lookup(db, Customer, part.customer_id)
+        names = (part.station, part.part, row.name)
+        return ((parent.company_name,) + names) if parent else names
+
     if owner_type == "supplier_contact":
         from app.models.purchasing import Supplier, SupplierContact
         row = await _lookup(db, SupplierContact, owner_id)
