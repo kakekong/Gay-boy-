@@ -1,8 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Users, Plus, Star, Trash2, Pencil, Save, X, Loader2, Phone, Mail,
-  MessageCircle, AlertCircle, FileText, Upload,
+  MessageCircle, AlertCircle, FileText, Upload, ChevronDown, ChevronRight,
 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "@/api/client";
@@ -46,7 +46,22 @@ interface Contact {
   email: string | null;
   is_primary: boolean;
   notes: string | null;
+  /** Customer contacts: the team they're filed under, and whether it was
+   *  chosen or worked out from the position. */
+  group?: GroupKey;
+  group_chosen?: boolean;
 }
+
+// A customer's people, by the team they sit in. Left on Auto, the server
+// works the team out from the position (services/contact_groups).
+type GroupKey = "procurement" | "engineering" | "maintenance" | "others";
+const GROUPS: { key: GroupKey; en: string; id: string }[] = [
+  { key: "procurement", en: "Procurement / Purchasing", id: "Pengadaan / Pembelian" },
+  { key: "engineering", en: "Planner / Engineering", id: "Perencana / Engineering" },
+  { key: "maintenance", en: "Maintenance / User", id: "Maintenance / User" },
+  { key: "others", en: "Others", id: "Lainnya" },
+];
+const OPEN_KEY = "contacts-open-groups";
 
 interface ContactForm {
   name: string;
@@ -56,11 +71,13 @@ interface ContactForm {
   email: string;
   is_primary: boolean;
   notes: string;
+  /** "" = Auto: worked out from the position. */
+  contact_group: "" | GroupKey;
 }
 
 const EMPTY: ContactForm = {
   name: "", position: "", phone: "", whatsapp: "", email: "",
-  is_primary: false, notes: "",
+  is_primary: false, notes: "", contact_group: "",
 };
 
 export function ContactsSection(
@@ -75,6 +92,14 @@ export function ContactsSection(
   const [editing, setEditing] = useState<string | null>(null);
   const [form, setForm] = useState<ContactForm>(EMPTY);
   const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const grouped = kind === "customer";
+  // Which groups are open — remembered on this browser; empty groups start shut.
+  const [open, setOpen] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem(OPEN_KEY) || "{}"); } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(OPEN_KEY, JSON.stringify(open)); } catch { /* private window */ }
+  }, [open]);
 
   const list = useQuery({
     queryKey: [cfg.queryKey, ownerId],
@@ -90,7 +115,7 @@ export function ContactsSection(
   });
 
   const create = useMutation({
-    mutationFn: () => api.post(cfg.base(ownerId), form),
+    mutationFn: () => api.post(cfg.base(ownerId), payload()),
     onSuccess: () => {
       refresh(); setAdding(false); setForm(EMPTY);
       setFlash({ kind: "ok", text: tt("Contact added.", "PIC ditambahkan.") });
@@ -98,7 +123,7 @@ export function ContactsSection(
     onError: onErr,
   });
   const patch = useMutation({
-    mutationFn: (id: string) => api.patch(`${cfg.base(ownerId)}/${id}`, form),
+    mutationFn: (id: string) => api.patch(`${cfg.base(ownerId)}/${id}`, payload()),
     onSuccess: () => {
       refresh(); setEditing(null); setForm(EMPTY);
       setFlash({ kind: "ok", text: tt("Contact updated.", "PIC diperbarui.") });
@@ -111,6 +136,12 @@ export function ContactsSection(
     onError: onErr,
   });
 
+  // Suppliers have no groups: the field isn't sent for them.
+  function payload() {
+    const { contact_group, ...rest } = form;
+    return grouped ? { ...rest, contact_group: contact_group || null } : rest;
+  }
+
   function startEdit(c: Contact) {
     setForm({
       name: c.name,
@@ -120,6 +151,7 @@ export function ContactsSection(
       email: c.email ?? "",
       is_primary: c.is_primary,
       notes: c.notes ?? "",
+      contact_group: c.group_chosen && c.group ? c.group : "",
     });
     setEditing(c.id);
     setAdding(false);
@@ -133,10 +165,15 @@ export function ContactsSection(
             <Users size={15} /> {t("Contacts (PICs)", "Kontak (PIC)")}
           </div>
           <div className="text-xs muted">
-            {t(
-              "Every person at this company you talk to. Mark one as primary.",
-              "Semua orang di perusahaan ini yang Anda hubungi. Tandai satu sebagai utama."
-            )}
+            {grouped
+              ? t(
+                  "Every person at this company you talk to, filed by team. The team follows their position unless you pick one.",
+                  "Semua orang di perusahaan ini yang Anda hubungi, per tim. Tim mengikuti jabatan kecuali Anda memilihnya."
+                )
+              : t(
+                  "Every person at this company you talk to. Mark one as primary.",
+                  "Semua orang di perusahaan ini yang Anda hubungi. Tandai satu sebagai utama."
+                )}
           </div>
         </div>
         {!adding && !editing && (
@@ -191,6 +228,15 @@ export function ContactsSection(
               <input className="input" type="email" value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })} />
             </Field>
+            {grouped && (
+              <Field label={t("Group", "Kelompok")}>
+                <select className="input" value={form.contact_group}
+                  onChange={(e) => setForm({ ...form, contact_group: e.target.value as ContactForm["contact_group"] })}>
+                  <option value="">{t("Auto — from the position", "Otomatis — dari jabatan")}</option>
+                  {GROUPS.map((g) => <option key={g.key} value={g.key}>{t(g.en, g.id)}</option>)}
+                </select>
+              </Field>
+            )}
             <label className="flex items-center gap-2 text-sm self-end pb-2">
               <input
                 type="checkbox"
@@ -244,8 +290,54 @@ export function ContactsSection(
                 "Belum ada kontak tambahan. PIC utama di header pelanggan sudah cukup — tambahkan orang lain di sini.")}
         </div>
       ) : (
+        grouped ? (
+          <div className="divide-y divide-ink-100">
+            {GROUPS.map((g) => {
+              const people = list.data!.filter((c) => (c.group ?? "others") === g.key);
+              const isOpen = open[g.key] ?? people.length > 0;
+              return (
+                <section key={g.key}>
+                  <div className="flex items-center gap-2 px-4 py-2.5 bg-ink-50/60">
+                    <button type="button" className="flex items-center gap-2 flex-1 text-left font-medium text-sm"
+                      aria-expanded={isOpen}
+                      onClick={() => setOpen((o) => ({ ...o, [g.key]: !isOpen }))}>
+                      {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      {t(g.en, g.id)}
+                      <span className="chip bg-white text-ink-600 text-[11px]">{people.length}</span>
+                    </button>
+                    {!adding && !editing && (
+                      <button type="button" className="btn-ghost text-xs px-2 py-1"
+                        title={t(`Add a contact to ${g.en}`, `Tambah PIC ke ${g.id}`)}
+                        onClick={() => {
+                          setForm({ ...EMPTY, contact_group: g.key }); setAdding(true);
+                          setOpen((o) => ({ ...o, [g.key]: true }));
+                        }}>
+                        <Plus size={12} /> {t("Add", "Tambah")}
+                      </button>
+                    )}
+                  </div>
+                  {isOpen && (people.length ? (
+                    <ul className="divide-y divide-ink-100">
+                      {people.map((c) => renderRow(c))}
+                    </ul>
+                  ) : (
+                    <div className="px-11 py-3 text-xs muted">{t("Nobody here yet.", "Belum ada.")}</div>
+                  ))}
+                </section>
+              );
+            })}
+          </div>
+        ) : (
         <ul className="divide-y divide-ink-100">
-          {list.data.map((c) => (
+          {list.data.map((c) => renderRow(c))}
+        </ul>
+        )
+      )}
+    </div>
+  );
+
+  function renderRow(c: Contact) {
+    return (
             <li key={c.id} className="p-4 flex items-start gap-3 flex-wrap">
               <div className="h-10 w-10 rounded-full bg-brand-100 text-brand-700 grid place-items-center font-semibold shrink-0">
                 {c.name.slice(0, 1).toUpperCase()}
@@ -310,11 +402,8 @@ export function ContactsSection(
                 </button>
               </div>
             </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
+    );
+  }
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

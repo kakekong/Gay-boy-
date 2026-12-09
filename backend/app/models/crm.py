@@ -96,6 +96,10 @@ class CustomerContact(Base, UUIDPK, TimestampMixin):
     email: Mapped[str | None] = mapped_column(String(255))
     is_primary: Mapped[bool] = mapped_column(default=False, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
+    # Which of the customer's teams they sit in — procurement, engineering,
+    # maintenance, others (services/contact_groups). Empty: worked out from
+    # the position.
+    contact_group: Mapped[str | None] = mapped_column(String(20))
 
 
 class Activity(Base, UUIDPK, TimestampMixin):

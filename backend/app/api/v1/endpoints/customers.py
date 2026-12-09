@@ -175,6 +175,7 @@ async def create_customer(
             email=c.email,
             is_primary=c.is_primary,
             notes=c.notes,
+            contact_group=_clean_group(getattr(c, "contact_group", None)),
         ))
     await db.flush()
     await ensure_stage_tasks(db, obj, obj.stage)
@@ -661,10 +662,18 @@ class ContactIn(BaseModel):
     email: str | None = None
     is_primary: bool = False
     notes: str | None = None
+    # procurement | engineering | maintenance | others; empty = from the position.
+    contact_group: str | None = None
 
 
 def _contact_out(c: CustomerContact) -> dict:
+    from app.services.contact_groups import clean, infer
+    chosen = clean(c.contact_group)
     return {
+        # The team the contacts card files them under, and whether somebody
+        # chose it or it was worked out from the position.
+        "group": chosen or infer(c.position),
+        "group_chosen": chosen is not None,
         "id": str(c.id),
         "customer_id": str(c.customer_id),
         "name": c.name,
@@ -676,6 +685,14 @@ def _contact_out(c: CustomerContact) -> dict:
         "notes": c.notes,
         "created_at": c.created_at,
     }
+
+
+def _clean_group(value):
+    from app.services.contact_groups import GROUPS, clean
+    if value not in (None, "") and clean(value) is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"A contact's group is one of {', '.join(GROUPS)}.")
+    return clean(value)
 
 
 @router.get("/{customer_id}/contacts")
@@ -720,6 +737,7 @@ async def create_contact(
         email=payload.email,
         is_primary=payload.is_primary,
         notes=payload.notes,
+        contact_group=_clean_group(payload.contact_group),
     )
     db.add(contact)
     await db.flush()
@@ -743,7 +761,7 @@ async def update_contact(
     if not contact or contact.customer_id != customer_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Contact not found")
     for k, v in payload.model_dump(exclude_unset=True).items():
-        setattr(contact, k, v)
+        setattr(contact, k, _clean_group(v) if k == "contact_group" else v)
     return _contact_out(contact)
 
 

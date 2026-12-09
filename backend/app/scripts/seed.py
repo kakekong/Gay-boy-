@@ -857,6 +857,8 @@ COLUMN_MIGRATIONS: list[str] = [
     "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_note TEXT",
     "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_set_by UUID",
     "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_set_at TIMESTAMPTZ",
+    # ── A customer contact's team ───────────────────────────────────────
+    "ALTER TABLE customer_contacts ADD COLUMN IF NOT EXISTS contact_group VARCHAR(20)",
 ]
 
 

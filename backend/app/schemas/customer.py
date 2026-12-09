@@ -32,6 +32,7 @@ class ContactCreate(BaseModel):
     email: str | None = None
     is_primary: bool = False
     notes: str | None = None
+    contact_group: str | None = None
 
 
 class CustomerCreate(CustomerBase):
