@@ -859,6 +859,8 @@ COLUMN_MIGRATIONS: list[str] = [
     "ALTER TABLE commission_claims ADD COLUMN IF NOT EXISTS amount_set_at TIMESTAMPTZ",
     # ── A customer contact's team ───────────────────────────────────────
     "ALTER TABLE customer_contacts ADD COLUMN IF NOT EXISTS contact_group VARCHAR(20)",
+    # Ends sessions: every token carries it; raising it signs the account out.
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version INTEGER NOT NULL DEFAULT 0",
 ]
 
 

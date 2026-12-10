@@ -367,6 +367,24 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const [mobileOpen, setMobileOpen] = useState(false);
+  // The sign-out button opens a small menu: this device, or every device.
+  const [outMenu, setOutMenu] = useState(false);
+  const [outBusy, setOutBusy] = useState(false);
+  const viewingAs = useAuthStore((s) => !!s.impersonationOrigin);
+  async function signOutEverywhere() {
+    if (!window.confirm(t(
+      "Sign out on every device — this one, your phone, any other computer? You'll need your password to sign back in.",
+      "Keluar di semua perangkat — perangkat ini, ponsel Anda, komputer lain? Anda perlu kata sandi untuk masuk lagi.",
+    ))) return;
+    setOutBusy(true);
+    try {
+      await api.post("/auth/sign-out-everywhere");
+      logout("Signed out on every device.");
+    } catch (e: any) {
+      setOutBusy(false);
+      alert(e?.response?.data?.errors?.[0]?.message ?? t("Couldn't sign out everywhere. Try again.", "Gagal keluar dari semua perangkat. Coba lagi."));
+    }
+  }
   useTrackNavHistory();
 
   // Every sidebar badge in one request, once a minute, and not at all once
@@ -718,7 +736,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
 
-        <div className="p-3 border-t border-ink-100 dark:border-white/[0.06]">
+        <div className="relative p-3 border-t border-ink-100 dark:border-white/[0.06]">
           <div className="flex items-center gap-3 px-2 py-2">
             <div className="h-9 w-9 rounded-full bg-brand-100 text-brand-700 dark:bg-brand-500/25 dark:text-brand-200 flex items-center justify-center font-semibold text-sm">
               {(user?.full_name ?? "U").slice(0, 1).toUpperCase()}
@@ -732,13 +750,40 @@ export function Shell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
             <FeedbackButton compact />
-            <button
-              onClick={() => logout()}
-              title={t("Logout", "Keluar")}
-              className="text-ink-400 hover:text-ink-700 hover:bg-ink-100 dark:hover:text-white dark:hover:bg-white/10 p-1.5 rounded"
-            >
-              <LogOut size={15} />
-            </button>
+            <div>
+              <button
+                onClick={() => setOutMenu((o) => !o)}
+                title={t("Logout", "Keluar")}
+                aria-haspopup="menu"
+                aria-expanded={outMenu}
+                className="text-ink-400 hover:text-ink-700 hover:bg-ink-100 dark:hover:text-white dark:hover:bg-white/10 p-1.5 rounded"
+              >
+                <LogOut size={15} />
+              </button>
+              {outMenu && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setOutMenu(false)} />
+                  <div role="menu"
+                    className="absolute bottom-full left-3 right-3 mb-1 z-40 rounded-xl border border-ink-200 bg-white shadow-card p-1 dark:bg-ink-900 dark:border-white/10">
+                    <button role="menuitem" className="w-full text-left rounded-lg px-3 py-2 text-sm hover:bg-ink-50 dark:hover:bg-white/10"
+                      onClick={() => { setOutMenu(false); logout(); }}>
+                      <div className="font-medium">{t("Sign out", "Keluar")}</div>
+                      <div className="text-xs muted">{t("On this device only.", "Hanya di perangkat ini.")}</div>
+                    </button>
+                    {!viewingAs && (
+                      <button role="menuitem" disabled={outBusy}
+                        className="w-full text-left rounded-lg px-3 py-2 text-sm hover:bg-ink-50 dark:hover:bg-white/10"
+                        onClick={() => { setOutMenu(false); void signOutEverywhere(); }}>
+                        <div className="font-medium">{t("Sign out everywhere", "Keluar di semua perangkat")}</div>
+                        <div className="text-xs muted">{t(
+                          "Ends every session: phone, other computers, a PC you forgot to sign out of.",
+                          "Mengakhiri semua sesi: ponsel, komputer lain, PC yang lupa Anda keluarkan.")}</div>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </aside>

@@ -134,6 +134,8 @@ async def main():
     check("nor a disabled account", r.status_code == 400, f"{r.status_code} {J(r)}"[:140])
     check("...naming the fix", "disabled" in str(J(r)).lower(), str(J(r))[:120])
     await c.patch(f"/users/{second['id']}", headers=d, json={"is_active": True})
+    # Switching the account off ended its sessions; they sign in again.
+    s2 = await login(f"rep2-{tag}@demo.local")
 
     reps = J(await c.get("/customers/assignable-reps", headers=d))
     ids = {r["id"] for r in reps["reps"]}

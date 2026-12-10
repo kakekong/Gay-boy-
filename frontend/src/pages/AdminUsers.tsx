@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Shield, Plus, Loader2, Trash2, Pencil, Save, X, KeyRound, UserCheck, UserX,
   AlertCircle, ExternalLink, Eye,
+  LogOut,
 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "@/api/client";
@@ -330,6 +331,24 @@ export default function AdminUsersPage() {
                           }
                         }}
                       ><Eye size={13} /></button>
+                    )}
+                    {u.is_active && u.id !== me?.id && (
+                      <button
+                        className="btn-ghost text-ink-600"
+                        title={t(`Sign ${u.full_name} out on every device`, `Keluarkan ${u.full_name} dari semua perangkat`)}
+                        onClick={async () => {
+                          if (!window.confirm(t(
+                            `Sign ${u.full_name} out on every device?\n\nTheir open sessions end at once — a lost phone, a shared PC left signed in. They can sign back in with their password; to keep them out, deactivate the account or set a new password.`,
+                            `Keluarkan ${u.full_name} dari semua perangkat?\n\nSemua sesinya langsung berakhir — ponsel hilang, PC bersama yang masih masuk. Mereka bisa masuk lagi dengan kata sandinya; untuk menahan mereka, nonaktifkan akun atau ganti kata sandi.`,
+                          ))) return;
+                          try {
+                            await api.post(`/users/${u.id}/sign-out`);
+                            window.alert(t(`${u.full_name} is signed out everywhere.`, `${u.full_name} sudah dikeluarkan dari semua perangkat.`));
+                          } catch (e: any) {
+                            window.alert(e?.response?.data?.errors?.[0]?.message ?? t("Couldn't sign them out.", "Gagal mengeluarkan."));
+                          }
+                        }}
+                      ><LogOut size={13} /></button>
                     )}
                     {u.is_active ? (
                       <button
@@ -1084,6 +1103,12 @@ function EditForm({ user, onClose, patch }: any) {
       <Field label={T("Reset password (leave blank to keep)")}>
         <input className="input" type="text" value={pwd} onChange={(e) => setPwd(e.target.value)}
           placeholder={T("new password (optional)")} />
+        {pwd && (
+          <span className="block text-xs muted mt-1">
+            {t("Saving a new password signs them out on every device.",
+               "Menyimpan kata sandi baru mengeluarkan mereka dari semua perangkat.")}
+          </span>
+        )}
       </Field>
 
       <div className="rounded-xl border border-ink-200 bg-ink-50/40 p-3 space-y-3">

@@ -686,10 +686,14 @@ async def update_user(
         data["pages"] = data["pages"] or None
     if "contact_email" in data:
         data["contact_email"] = _clean_contact_email(data["contact_email"])
+    # Which of these end the person's open sessions (services/sessions.py):
+    # a new password, a different tier, or the account switched off.
+    end_reason = None
     if "password" in data:
         if len(data["password"]) < 6:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "password too short")
         u.password_hash = hash_password(data.pop("password"))
+        end_reason = "password_changed"
     # Assigning a custom role pins the base role to the custom role's tier;
     # clearing it (custom_role_id=None) leaves the explicit role as-is.
     if "custom_role_id" in data and data["custom_role_id"]:
@@ -698,8 +702,15 @@ async def update_user(
         if not cr:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown custom_role_id")
         data["role"] = cr.base_role
+    if "role" in data and data["role"] != u.role:
+        end_reason = end_reason or "role_changed"
+    if data.get("is_active") is False and u.is_active:
+        end_reason = end_reason or "deactivated"
     for k, v in data.items():
         setattr(u, k, v)
+    if end_reason:
+        from app.services.sessions import end_sessions
+        await end_sessions(db, u, actor=_u, reason=end_reason)
     touched = {k: v for k, v in data.items() if k in _HR_EDITABLE}
     if touched:
         from app.core.audit import record as audit_record
@@ -815,6 +826,23 @@ async def delete_signature(
     return None
 
 
+@router.post("/{user_id}/sign-out", status_code=204)
+async def sign_user_out(
+    user_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    me: User = Depends(_director),
+):
+    """Director: end every session this person has open — a phone that went
+    missing, a shared PC left signed in. They can sign straight back in with
+    their password; to keep them out, deactivate the account or change it."""
+    u = await db.get(User, user_id)
+    if not u:
+        raise HTTPException(status.HTTP_404_NOT_FOUND)
+    from app.services.sessions import end_sessions
+    await end_sessions(db, u, actor=me, reason="signed_out_by_director")
+    return None
+
+
 @router.delete("/{user_id}", status_code=204)
 async def delete_user(
     user_id: UUID,
@@ -832,6 +860,8 @@ async def delete_user(
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     if not hard:
         u.is_active = False
+        from app.services.sessions import end_sessions
+        await end_sessions(db, u, actor=me, reason="deactivated")
         return None
     # Hard delete: explicitly NULL the cached author/owner columns first
     # so we never hit a NOT NULL FK constraint. Tables that ON DELETE

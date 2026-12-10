@@ -113,7 +113,7 @@ _LOGGED_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # Already on the sign-in history, or not an action anybody took: renewing a
 # token happens on its own every few minutes.
 _SKIP_PATHS = ("/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout",
-               "/api/v1/auth/impersonate")
+               "/api/v1/auth/impersonate", "/api/v1/auth/sign-out-everywhere")
 
 
 class ActionLogMiddleware:

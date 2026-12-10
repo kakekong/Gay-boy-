@@ -15,6 +15,7 @@ from app.core.security import (
     decode_token,
     make_access_token,
     make_refresh_token,
+    session_is_current,
     verify_password,
 )
 from app.models.user import User
@@ -82,8 +83,8 @@ async def login(
     _clear_login_fails(ip)
     await record_login_event(request, event="login", user_id=user.id, email=email)
     return TokenPair(
-        access_token=make_access_token(user.id, user.role),
-        refresh_token=make_refresh_token(user.id),
+        access_token=make_access_token(user.id, user.role, sv=user.session_version),
+        refresh_token=make_refresh_token(user.id, sv=user.session_version),
     )
 
 
@@ -120,10 +121,24 @@ async def refresh(
     user = await db.scalar(select(User).where(User.id == payload["sub"]))
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User unavailable")
+    if not session_is_current(payload, user):
+        # The renewal token outlived its session — the "keep me signed in"
+        # copy on a lost laptop stops here too, not just the short one.
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                            "This session has ended. Please sign in again.")
     via = payload.get("via")      # a "View as" session stays one when renewed
+    if via:
+        # View-as also ends when the director's own sessions do.
+        director = await db.get(User, UUID(str(via)))
+        if (not director or not director.is_active
+                or payload.get("via_sv") != (director.session_version or 0)):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                                "This session has ended. Please sign in again.")
     return TokenPair(
-        access_token=make_access_token(user.id, user.role, via=via),
-        refresh_token=make_refresh_token(user.id, via=via),
+        access_token=make_access_token(user.id, user.role, via=via, sv=user.session_version,
+                                       via_sv=payload.get("via_sv")),
+        refresh_token=make_refresh_token(user.id, via=via, sv=user.session_version,
+                                         via_sv=payload.get("via_sv")),
     )
 
 
@@ -133,6 +148,21 @@ async def logout(request: Request, user: User = Depends(get_current_user)):
     dropping them is what actually ends the session; this only puts the exit
     on the history."""
     await record_login_event(request, event="logout", user_id=user.id, email=user.email)
+    return None
+
+
+@router.post("/sign-out-everywhere", status_code=204)
+async def sign_out_everywhere(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """End every session of this account — this browser, the phone, the
+    office PC someone forgot to sign out of. The caller signs in again."""
+    from app.services.sessions import end_sessions
+    await end_sessions(db, user, actor=user, reason="sign_out_everywhere")
+    await record_login_event(request, event="logout", user_id=user.id, email=user.email,
+                             reason="everywhere")
     return None
 
 
@@ -181,6 +211,9 @@ async def impersonate(
     await record_login_event(request, event="view_as", user_id=target.id,
                              email=target.email, actor_id=director.id)
     return TokenPair(
-        access_token=make_access_token(target.id, target.role, via=director.id),
-        refresh_token=make_refresh_token(target.id, via=director.id),
+        access_token=make_access_token(target.id, target.role, via=director.id,
+                                       sv=target.session_version,
+                                       via_sv=director.session_version),
+        refresh_token=make_refresh_token(target.id, via=director.id, sv=target.session_version,
+                                         via_sv=director.session_version),
     )

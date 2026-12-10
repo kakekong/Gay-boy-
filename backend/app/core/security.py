@@ -27,20 +27,37 @@ def _encode(payload: dict, ttl: timedelta) -> str:
     return jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
-def make_access_token(user_id: UUID, role: str, via: UUID | str | None = None) -> str:
+def make_access_token(user_id: UUID, role: str, via: UUID | str | None = None,
+                      sv: int = 0, via_sv: int | None = None) -> str:
     """`via` marks a "View as" session: the director's id, carried so the
-    system log can say the director did it rather than the person viewed."""
-    payload = {"sub": str(user_id), "role": role, "type": "access"}
+    system log can say the director did it rather than the person viewed.
+    `sv` is the account's session_version — a token whose number is older
+    than the account's is refused (core/deps.py)."""
+    payload = {"sub": str(user_id), "role": role, "type": "access", "sv": int(sv)}
     if via:
         payload["via"] = str(via)
+        payload["via_sv"] = int(via_sv or 0)
     return _encode(payload, timedelta(minutes=settings.JWT_ACCESS_TTL_MIN))
 
 
-def make_refresh_token(user_id: UUID, via: UUID | str | None = None) -> str:
-    payload = {"sub": str(user_id), "type": "refresh"}
+def make_refresh_token(user_id: UUID, via: UUID | str | None = None, sv: int = 0,
+                       via_sv: int | None = None) -> str:
+    payload = {"sub": str(user_id), "type": "refresh", "sv": int(sv)}
     if via:
         payload["via"] = str(via)
+        # The director's own session number: signing the director out ends
+        # their View-as sessions too.
+        payload["via_sv"] = int(via_sv or 0)
     return _encode(payload, timedelta(days=settings.JWT_REFRESH_TTL_DAYS))
+
+
+def session_is_current(payload: dict, user) -> bool:
+    """Was this token issued since the account's sessions were last ended?
+
+    A token from before session numbers existed carries none and is refused,
+    so the deploy that brings this in signs everyone out once."""
+    sv = payload.get("sv")
+    return isinstance(sv, int) and sv == (user.session_version or 0)
 
 
 def decode_token(token: str) -> dict:

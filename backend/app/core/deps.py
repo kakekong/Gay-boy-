@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
-from app.core.security import decode_token
+from app.core.security import decode_token, session_is_current
 from app.models.user import User
 
 
@@ -26,6 +26,19 @@ async def get_current_user(
     user = await db.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
     if not user:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+    if not session_is_current(payload, user):
+        # Password or role changed, signed out everywhere, or signed out by
+        # the director since this token was issued.
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                            "This session has ended. Please sign in again.")
+    if payload.get("via"):
+        # A director's "View as" session lives only as long as the
+        # director's own sessions do.
+        director = await db.get(User, UUID(str(payload["via"])))
+        if (not director or not director.is_active
+                or payload.get("via_sv") != (director.session_version or 0)):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED,
+                                "This session has ended. Please sign in again.")
     # "Last seen" for the director's system log — throttled, and in its own
     # session so it never touches this request's transaction.
     # Not while the director is viewing as them — that isn't them.
