@@ -103,7 +103,7 @@ export default function EmployeesPage() {
   });
 
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: (): Promise<any> => {
       const body = {
         employee_no: form.employee_no.trim() || undefined,
         full_name: form.full_name.trim(),

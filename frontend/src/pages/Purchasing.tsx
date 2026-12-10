@@ -1084,7 +1084,7 @@ function AskSuppliersModal({ suppliers, onClose, onCreated, onError }: {
     : picked.length > 0 && (prIds.length > 0 || lines.some((l) => l.description.trim())));
 
   const create = useMutation({
-    mutationFn: () => {
+    mutationFn: (): Promise<any> => {
       if (split) {
         return api.post("/purchasing/price-requests", {
           price_request_ids: prIds,
