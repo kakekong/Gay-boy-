@@ -617,6 +617,13 @@ async def download_attachment(
     # inline=1 lets the browser render PDFs/images directly in a new tab
     # instead of always triggering a save dialog.
     disposition = "inline" if inline else "attachment"
+    # The uploader chose this content type. A file a browser would run as a
+    # page — HTML, XHTML, XML, script — goes out as plain text and as a
+    # download, so it can only ever be read, never executed (see
+    # FilePreviewModal for the same wall on the app side).
+    if _runs_as_page(media_type, a.filename):
+        media_type = "text/plain; charset=utf-8"
+        disposition = "attachment"
     # Served through the API rather than as a presigned bucket URL, so the
     # role checks above stay the only way to reach a file. A presigned link
     # would work without a token for as long as it lived.
@@ -626,8 +633,31 @@ async def download_attachment(
         headers={
             "Content-Disposition":
                 f'{disposition}; filename="{a.filename}"',
+            # Never guess a type from the bytes, and if the response is ever
+            # opened as a document anyway, give it no scripts, no origin and
+            # nothing to load.
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
         },
     )
+
+
+_PAGE_TYPES = ("text/html", "application/xhtml", "text/xml", "application/xml",
+               "javascript", "ecmascript", "text/xsl", "multipart/related", "message/rfc822")
+_PAGE_EXTS = (".html", ".htm", ".xhtml", ".xht", ".xml", ".xsl", ".xslt", ".js", ".mjs",
+              ".mht", ".mhtml", ".shtml")
+
+
+def _runs_as_page(content_type: str | None, filename: str | None) -> bool:
+    """Would a browser treat this file as a page that can run scripts?
+
+    SVG is left as an image — the app only ever shows it in an <img>, where
+    scripts don't run, and the sandbox header covers it if it's opened
+    directly."""
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if any(t in ct for t in _PAGE_TYPES) or (ct.endswith("+xml") and ct != "image/svg+xml"):
+        return True
+    return (filename or "").lower().endswith(_PAGE_EXTS)
 
 
 @router.delete("/{attachment_id}", status_code=204)

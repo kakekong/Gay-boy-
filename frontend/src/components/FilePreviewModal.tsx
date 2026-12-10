@@ -28,8 +28,48 @@ function inferMime(filename: string, declared: string | null): string {
   return map[ext] || d || "application/octet-stream";
 }
 
+// ─── What a file may be shown as ─────────────────────────────────────────────
+// A blob URL made here belongs to the app's own address. A file that the
+// browser treats as a page (HTML, XHTML, SVG, XML) and that is put in an
+// iframe or opened in a tab runs its scripts AS THE APP — it can read the
+// session out of browser storage. Anyone who can attach a file could plant
+// one for the director to preview. So nothing here is ever rendered as a
+// page: pictures go in an <img> (where SVG scripts never run), PDFs to the
+// browser's PDF viewer, anything textual is read as text and printed by
+// React, and everything else can only be downloaded.
+
+type Kind = "image" | "svg" | "pdf" | "text" | "media" | "other";
+
+const RASTER = /^image\/(png|jpe?g|pjpeg|gif|webp|bmp|avif|x-icon|vnd\.microsoft\.icon)$/;
+const TEXT_EXT = /\.(txt|csv|tsv|log|md|json|xml|html?|xhtml|svg|js|mjs|css|ya?ml|ini)$/i;
+const PAGE_EXT = /\.(html?|xhtml|xht|svg|svgz|xml|xsl|xslt|mht|mhtml|js|mjs)$/i;
+const TEXT_PREVIEW_MAX = 1024 * 1024;
+
+function kindOf(mime: string, filename: string): Kind {
+  const m = mime.split(";")[0].trim().toLowerCase();
+  if (m === "image/svg+xml") return "svg";
+  // A page in disguise: whatever it claims to be, a file NAMED like a page is
+  // only ever shown as text.
+  if (PAGE_EXT.test(filename)) return "text";
+  if (RASTER.test(m)) return "image";
+  if (m === "application/pdf") return "pdf";
+  if (m.startsWith("video/") || m.startsWith("audio/")) return "media";
+  if (m.startsWith("text/") || m === "application/json" || m.endsWith("+xml")
+      || m.endsWith("/xml") || m.includes("javascript") || m.includes("ecmascript")
+      || TEXT_EXT.test(filename)) return "text";
+  return "other";
+}
+
+/** The type the blob is minted with. Only types the browser can never run
+ *  as a page keep their own; the rest become text or a plain download. */
+function blobTypeFor(kind: Kind, mime: string): string {
+  if (kind === "image" || kind === "pdf" || kind === "media" || kind === "svg") return mime;
+  if (kind === "text") return "text/plain;charset=utf-8";
+  return "application/octet-stream";
+}
+
 /**
- * In-SPA file preview. Renders inside an iframe in a modal overlay so we
+ * In-SPA file preview. Renders inside a modal overlay so we
  * never have to open a new window — Safari blocks popups opened from async
  * XHR callbacks, which used to redirect the current tab to the blob URL
  * and dump the user back at the SPA's home route. This modal keeps the
@@ -44,10 +84,12 @@ export function FilePreviewModal({ attachmentId, filename, contentType, onClose 
   // preview instead of the "can't render this" fallback.
   const declaredMime = inferMime(filename, contentType);
   const [mime, setMime] = useState(declaredMime);
-  const isImage = mime.startsWith("image/");
-  const isPdf   = mime.includes("pdf");
-  const isText  = mime.startsWith("text/") || mime === "application/json";
-  const renderable = isImage || isPdf || isText;
+  const [text, setText] = useState<string | null>(null);
+  const [truncated, setTruncated] = useState(false);
+  const kind = kindOf(mime, filename);
+  // Opening the blob in its own tab is only offered for types that cannot
+  // run as a page there.
+  const tabSafe = kind === "image" || kind === "pdf" || kind === "media";
 
   useEffect(() => {
     let cancelled = false;
@@ -66,9 +108,16 @@ export function FilePreviewModal({ attachmentId, filename, contentType, onClose 
           ? served
           : declaredMime;
         setMime(effective);
-        const blob = new Blob([r.data], { type: effective });
+        const k = kindOf(effective, filename);
+        const blob = new Blob([r.data], { type: blobTypeFor(k, effective) });
         url = URL.createObjectURL(blob);
         setBlobUrl(url);
+        if (k === "text") {
+          setTruncated(blob.size > TEXT_PREVIEW_MAX);
+          blob.slice(0, TEXT_PREVIEW_MAX).text()
+            .then((s) => { if (!cancelled) setText(s); })
+            .catch(() => { if (!cancelled) setText(""); });
+        }
       })
       .catch((e) => {
         if (cancelled) return;
@@ -87,7 +136,7 @@ export function FilePreviewModal({ attachmentId, filename, contentType, onClose 
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [attachmentId, declaredMime]);
+  }, [attachmentId, declaredMime, filename]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -119,7 +168,7 @@ export function FilePreviewModal({ attachmentId, filename, contentType, onClose 
           title={T("Download")}
         >
           <Download size={14} /> {T("Download")}</button>
-        {blobUrl && (
+        {blobUrl && tabSafe && (
           // Last-resort full-tab open, only after the user has clicked
           // (so the click is properly user-initiated and Safari allows it).
           <a
@@ -146,18 +195,34 @@ export function FilePreviewModal({ attachmentId, filename, contentType, onClose 
         ) : !blobUrl ? (
           <div className="self-center justify-self-center text-white flex items-center gap-2 text-sm">
             <Loader2 size={16} className="animate-spin" /> {T("Loading…")}</div>
-        ) : isImage ? (
+        ) : kind === "image" || kind === "svg" ? (
+          // An <img> never runs scripts, SVG included.
           <img
             src={blobUrl}
             alt={filename}
             className="self-center justify-self-center max-w-full max-h-full bg-white rounded-lg shadow-card"
           />
-        ) : renderable ? (
+        ) : kind === "pdf" ? (
           <iframe
             src={blobUrl}
             title={filename}
             className="w-full h-full bg-white rounded-lg"
           />
+        ) : kind === "text" ? (
+          text === null ? (
+            <div className="self-center justify-self-center text-white flex items-center gap-2 text-sm">
+              <Loader2 size={16} className="animate-spin" /> {T("Loading…")}</div>
+          ) : (
+            // Printed by React as text — markup in the file shows as markup.
+            <div className="w-full h-full bg-white rounded-lg overflow-auto">
+              {truncated && (
+                <div className="sticky top-0 bg-amber-50 border-b border-amber-200 px-4 py-1.5 text-xs text-amber-800">
+                  {T("Showing the first 1 MB. Download the file to see all of it.")}
+                </div>
+              )}
+              <pre className="p-4 text-xs leading-relaxed font-mono whitespace-pre-wrap break-words text-ink-800">{text}</pre>
+            </div>
+          )
         ) : (
           // Office docs, archives, video / audio with codec quirks — the
           // browser may not render inline. Give the user the controls to
@@ -169,13 +234,15 @@ export function FilePreviewModal({ attachmentId, filename, contentType, onClose 
             <div className="flex justify-center gap-2 pt-1">
               <button className="btn-primary" onClick={download}>
                 <Download size={14} /> {T("Download")}</button>
-              <a
-                className="btn-ghost"
-                href={blobUrl}
-                target="_blank"
-                rel="noopener"
-              >
-                <ExternalLink size={14} /> {T("New tab")}</a>
+              {tabSafe && (
+                <a
+                  className="btn-ghost"
+                  href={blobUrl}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  <ExternalLink size={14} /> {T("New tab")}</a>
+              )}
             </div>
           </div>
         )}
