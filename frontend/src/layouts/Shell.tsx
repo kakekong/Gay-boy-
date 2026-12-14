@@ -319,6 +319,7 @@ export const ROLE_PAGE_ALLOWLIST: Record<string, string[]> = {
     "/role-guide",
   ],
   purchasing: [
+    "/",                 // their buying-desk dashboard (first: where they land)
     "/price-requests",   // costing queue (customer identity hidden)
     "/purchasing",       // supplier directory + procurement board (+ /stage)
     "/suppliers",        // supplier detail pages (route guard; not a nav item)

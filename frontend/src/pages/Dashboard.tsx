@@ -10,8 +10,19 @@ import { StageBadge } from "@/components/StageBadge";
 import { useAuthStore } from "@/store/auth";
 import { useT, T } from "@/store/lang";
 import { poll } from "@/lib/activity";
+import DirectorDashboard from "@/pages/dashboards/DirectorDashboard";
+import PurchasingDashboard from "@/pages/dashboards/PurchasingDashboard";
 
 export default function DashboardPage() {
+  const user = useAuthStore((s) => s.user);
+  // Each role gets its own home. Roles without one yet keep the general view.
+  const first = user?.full_name?.split(" ")[0] ?? "";
+  if (user?.role === "director") return <DirectorDashboard name={first} />;
+  if (user?.role === "purchasing") return <PurchasingDashboard name={first} />;
+  return <GeneralDashboard />;
+}
+
+function GeneralDashboard() {
   const t = useT();
   const user = useAuthStore((s) => s.user);
   const customers = useQuery({
