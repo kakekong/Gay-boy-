@@ -1,5 +1,6 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import clsx from "clsx";
 import { Loader2 } from "lucide-react";
 import {
   Bar as RBar, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -31,7 +32,7 @@ interface Data {
     going_cold: number; going_cold_value: number; cold: number;
   }[];
   at_risk: { id: string; code: string; customer: string | null; status: string; level: string; why: string }[];
-  notes: ({ kind: "cold_rep"; name: string; n: number; cold: number; value: number }
+  notes: ({ kind: "cold_rep"; id: string; name: string; n: number; cold: number; value: number }
     | { kind: "overdue"; value: number; customers: number; top: string | null; top_value: number })[];
 }
 
@@ -50,6 +51,7 @@ function monthLabel(period: string): string {
 
 export default function DirectorDashboard({ name }: { name: string }) {
   const t = useT();
+  const nav = useNavigate();
   const q = useQuery({
     queryKey: ["dashboard-director"],
     queryFn: () => api.get("/dashboard/director").then((r) => r.data as Data),
@@ -93,32 +95,32 @@ export default function DirectorDashboard({ name }: { name: string }) {
           label={t("Other approvals", "Persetujuan lain")}
           sub={d.doors.other_approvals.kinds.map((x) => t(KIND[x]?.[0] ?? x, KIND[x]?.[1] ?? x)).join(" · ")
             || t("Nothing waiting", "Tidak ada")} />
-        <Door n={d.doors.projects_at_risk.n} tone="red" to="/projects"
+        <Door n={d.doors.projects_at_risk.n} tone="red" to="/cockpit/at-risk"
           label={t("Projects at risk", "Proyek berisiko")}
           sub={d.doors.projects_at_risk.n ? t(`${d.doors.projects_at_risk.late} already late`,
             `${d.doors.projects_at_risk.late} sudah terlambat`) : t("All on schedule", "Semua sesuai jadwal")} />
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        <Kpi label={t("Won this month", "Menang bulan ini")} value={rp(k.won_month)} spark={k.won_spark}
+        <Kpi to="/cockpit/won" label={t("Won this month", "Menang bulan ini")} value={rp(k.won_month)} spark={k.won_spark}
           delta={k.target_pct != null ? t(`${k.target_pct}% of target`, `${k.target_pct}% target`) : null}
           deltaGood={(k.target_pct ?? 0) >= 70}
           foot={k.target_month ? t(`${k.days_left} days left`, `sisa ${k.days_left} hari`) : t("No targets set", "Belum ada target")} />
-        <Kpi label={t("Open pipeline", "Pipeline terbuka")} value={rp(k.pipeline)}
+        <Kpi to="/cockpit/pipeline" label={t("Open pipeline", "Pipeline terbuka")} value={rp(k.pipeline)}
           foot={t(`${k.pipeline_quotes} quotes with customers`, `${k.pipeline_quotes} penawaran di pelanggan`)} />
-        <Kpi label={t("Win rate · 90 days", "Rasio menang · 90 hari")} value={k.win_rate != null ? `${k.win_rate}%` : "—"}
+        <Kpi to="/cockpit/win-rate" label={t("Win rate · 90 days", "Rasio menang · 90 hari")} value={k.win_rate != null ? `${k.win_rate}%` : "—"}
           delta={rateDelta != null && rateDelta !== 0 ? `${Math.abs(rateDelta)} pts` : null} deltaGood={(rateDelta ?? 0) > 0}
           foot={t(`${k.decided} decided`, `${k.decided} diputuskan`)} />
-        <Kpi label={t("Cash collected", "Kas masuk")} value={rp(k.cash_mtd)}
+        <Kpi to="/cockpit/cash" label={t("Cash collected", "Kas masuk")} value={rp(k.cash_mtd)}
           delta={cashDelta ? rp(Math.abs(cashDelta)) : null} deltaGood={cashDelta > 0}
           foot={t("vs this point last month", "vs titik sama bulan lalu")} />
-        <Kpi label={t("Overdue > 30 days", "Telat > 30 hari")} value={rp(k.overdue)}
+        <Kpi to="/cockpit/overdue" label={t("Overdue > 30 days", "Telat > 30 hari")} value={rp(k.overdue)}
           foot={t(`${k.overdue_customers} customers`, `${k.overdue_customers} pelanggan`)} />
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <Panel className="xl:col-span-2" title={t("Won vs target", "Menang vs target")}
-          sub={t("Job value by month · last 6 months", "Nilai job per bulan · 6 bulan terakhir")}
+          sub={t("Job value by month · last 6 months · click a month for its jobs", "Nilai job per bulan · 6 bulan terakhir · klik bulan untuk lihat job")}
           right={ytdTarget ? <Pill tone={ytdWon >= ytdTarget ? "emerald" : "amber"}>{rp(ytdWon)} · {Math.round(100 * ytdWon / ytdTarget)}%</Pill>
             : <Pill>{rp(ytdWon)}</Pill>}>
           <div className="h-56">
@@ -130,7 +132,8 @@ export default function DirectorDashboard({ name }: { name: string }) {
                 <YAxis tickFormatter={(v) => rp(v).replace("Rp ", "")} tick={{ fontSize: 11, fill: "#8c8c88" }}
                   axisLine={false} tickLine={false} width={56} />
                 <Tooltip formatter={(v: number) => rp(v)} />
-                <RBar dataKey="won" name={t("Won", "Menang")} fill="#2a5992" radius={[3, 3, 0, 0]} barSize={30} isAnimationActive={false} />
+                <RBar dataKey="won" name={t("Won", "Menang")} fill="#2a5992" radius={[3, 3, 0, 0]} barSize={30} isAnimationActive={false}
+                  cursor="pointer" onClick={(b: any) => b?.period && nav(`/cockpit/won?period=${b.period}`)} />
                 <Line dataKey="target" name={t("Target", "Target")} stroke="#f36c21" strokeWidth={2}
                   strokeDasharray="5 4" dot={false} isAnimationActive={false} />
               </ComposedChart>
@@ -163,7 +166,7 @@ export default function DirectorDashboard({ name }: { name: string }) {
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <Panel className="xl:col-span-2" title={t("Sales team", "Tim sales")}
-          sub={t("This month · deals count for the customer's salesperson", "Bulan ini · deal dihitung untuk sales pemilik pelanggan")}>
+          sub={t("This month · deals count for the customer's salesperson · click a name or figure", "Bulan ini · deal dihitung untuk sales pemilik pelanggan · klik nama atau angka")}>
           {d.team.length === 0 ? <Empty>{t("No active salespeople.", "Tidak ada sales aktif.")}</Empty> : (
             <div className="overflow-x-auto -mx-1">
               <table className="w-full text-sm min-w-[640px]">
@@ -178,29 +181,34 @@ export default function DirectorDashboard({ name }: { name: string }) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-ink-100">
-                  {d.team.map((r) => (
-                    <tr key={r.id}>
-                      <td className="py-2.5 px-1 font-medium text-ink-900">{r.name}</td>
-                      <td className="py-2.5 px-1 pr-5">
-                        {r.target ? (
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1"><Meter pct={r.target_pct} /></div>
-                            <span className="text-xs tabular-nums text-ink-600 w-10 text-right">{r.target_pct}%</span>
-                          </div>
-                        ) : <span className="text-xs muted">{t("no target", "tanpa target")}</span>}
-                      </td>
-                      <td className="py-2.5 px-1 text-right tabular-nums">{rp(r.won_mtd)}</td>
-                      <td className="py-2.5 px-1 text-right tabular-nums" title={t(`${r.open_quotes} quotes`, `${r.open_quotes} penawaran`)}>{rp(r.pipeline)}</td>
-                      <td className="py-2.5 px-1 text-right tabular-nums">{r.win_rate != null ? `${r.win_rate}%` : "—"}</td>
-                      <td className="py-2.5 px-1 text-right">
-                        {r.going_cold === 0 ? <span className="muted">0</span> : (
-                          <Pill tone={r.cold > 0 ? "red" : "amber"}>
-                            {r.going_cold} · {rp(r.going_cold_value)}
-                          </Pill>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {d.team.map((r) => {
+                    const to = (tab: string) => `/cockpit/rep/${r.id}?tab=${tab}`;
+                    const cell = "block py-2.5 px-1";
+                    return (
+                      <tr key={r.id} className="hover:bg-ink-50">
+                        <td><Link to={to("won")} className={clsx(cell, "font-medium text-brand-700 hover:underline")}>{r.name}</Link></td>
+                        <td className="pr-4">
+                          <Link to={to("won")} className={cell}>
+                            {r.target ? (
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1"><Meter pct={r.target_pct} /></div>
+                                <span className="text-xs tabular-nums text-ink-600 w-10 text-right">{r.target_pct}%</span>
+                              </div>
+                            ) : <span className="text-xs muted">{t("no target", "tanpa target")}</span>}
+                          </Link>
+                        </td>
+                        <td><Link to={to("won")} className={clsx(cell, "text-right tabular-nums")}>{rp(r.won_mtd)}</Link></td>
+                        <td><Link to={to("pipeline")} className={clsx(cell, "text-right tabular-nums")}
+                          title={t(`${r.open_quotes} quotes`, `${r.open_quotes} penawaran`)}>{rp(r.pipeline)}</Link></td>
+                        <td><Link to={to("win-rate")} className={clsx(cell, "text-right tabular-nums")}>{r.win_rate != null ? `${r.win_rate}%` : "—"}</Link></td>
+                        <td><Link to={to("going-cold")} className={clsx(cell, "text-right")}>
+                          {r.going_cold === 0 ? <span className="muted">0</span> : (
+                            <Pill tone={r.cold > 0 ? "red" : "amber"}>{r.going_cold} · {rp(r.going_cold_value)}</Pill>
+                          )}
+                        </Link></td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -211,7 +219,8 @@ export default function DirectorDashboard({ name }: { name: string }) {
         </Panel>
 
         <Panel title={t("Projects at risk", "Proyek berisiko")}
-          sub={t("Past the promised date, or supplier arriving after it", "Lewat tanggal janji, atau supplier tiba setelahnya")}>
+          sub={t("Past the promised date, or supplier arriving after it", "Lewat tanggal janji, atau supplier tiba setelahnya")}
+          right={d.doors.projects_at_risk.n ? <Link to="/cockpit/at-risk" className="text-xs text-brand-700 hover:underline whitespace-nowrap">{t(`All ${d.doors.projects_at_risk.n}`, `Semua ${d.doors.projects_at_risk.n}`)} →</Link> : undefined}>
           <div className="space-y-2.5">
             {d.at_risk.length === 0 ? <Empty>{t("Every job is on schedule.", "Semua job sesuai jadwal.")}</Empty>
               : d.at_risk.map((p) => (
@@ -220,15 +229,15 @@ export default function DirectorDashboard({ name }: { name: string }) {
                     <span className="font-mono text-xs font-semibold text-ink-900">{p.code}</span>
                     <Pill tone={p.level === "late" ? "red" : "amber"}>{p.level === "late" ? t("Late", "Terlambat") : t("At risk", "Berisiko")}</Pill>
                   </div>
-                  <div className="text-sm text-ink-800 mt-1 truncate">{p.customer ?? "—"} · <span className="capitalize">{p.status.replace("_", " ")}</span></div>
+                  <div className="text-sm text-ink-800 mt-1 truncate">{p.customer ?? "—"} · <span>{({ qc: "QC", drawing_approved: t("Drawing approved", "Gambar disetujui") } as Record<string, string>)[p.status] ?? (p.status.charAt(0).toUpperCase() + p.status.slice(1).replace(/_/g, " "))}</span></div>
                   <div className="text-xs text-ink-500">{p.why}</div>
                 </Link>
               ))}
-            {d.notes.map((n, i) => <Note key={i}>{n.kind === "cold_rep"
+            {d.notes.map((n, i) => <Link key={i} className="block hover:opacity-90" to={n.kind === "cold_rep" ? `/cockpit/rep/${n.id}?tab=going-cold` : "/cockpit/overdue"}><Note>{n.kind === "cold_rep"
               ? t(`${n.name} has ${n.n} quotes with no customer contact in 14+ days (${n.cold} of them 30+), worth ${rp(n.value)}. Worth a word at the next sales meeting.`,
                   `${n.name} punya ${n.n} penawaran tanpa kontak pelanggan 14+ hari (${n.cold} di antaranya 30+), senilai ${rp(n.value)}. Layak dibahas di rapat sales berikutnya.`)
               : t(`${rp(n.value)} is more than 30 days overdue across ${n.customers} customer${n.customers === 1 ? "" : "s"}${n.top ? `; the biggest is ${n.top} (${rp(n.top_value)})` : ""}.`,
-                  `${rp(n.value)} telat lebih dari 30 hari di ${n.customers} pelanggan${n.top ? `; terbesar ${n.top} (${rp(n.top_value)})` : ""}.`)}</Note>)}
+                  `${rp(n.value)} telat lebih dari 30 hari di ${n.customers} pelanggan${n.top ? `; terbesar ${n.top} (${rp(n.top_value)})` : ""}.`)}</Note></Link>)}
           </div>
         </Panel>
       </div>

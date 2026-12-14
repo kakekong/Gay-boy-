@@ -18,9 +18,10 @@ or the legacy "sent") with no real contact on its customer for 14+ days:
 """
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -149,6 +150,209 @@ async def watched_quotes(db: AsyncSession, now: datetime) -> list[dict]:
 
 
 # ─── Director ────────────────────────────────────────────────────────────────
+#
+# Every figure on the cockpit is the total of a list, and the list is what the
+# figure's own page shows. Both are worked out once, in `_director_facts`, so a
+# tile that says "Rp 1,2 M won" opens a page whose rows add up to Rp 1,2 M.
+
+async def _director_facts(db: AsyncSession, now: datetime, today: date) -> dict:
+    month_start = today.replace(day=1)
+    periods = _months_back(today, 6)
+    this_period = periods[-1]
+    days_in_month = ((month_start + timedelta(days=32)).replace(day=1) - month_start).days
+
+    customers = {c.id: c for c in (await db.scalars(select(Customer))).all()}
+    reps = (await db.scalars(select(User).where(User.role == "sales", User.is_active.is_(True))
+                             .order_by(User.full_name))).all()
+    user_names = dict((await db.execute(select(User.id, User.full_name))).all())
+
+    def cust(cid):
+        c = customers.get(cid)
+        return c.company_name if c else None
+
+    def rep_of(cid):
+        c = customers.get(cid)
+        return c.sales_pic_id if c else None
+
+    def rep_fields(cid) -> dict:
+        r = rep_of(cid)
+        return {"rep_id": str(r) if r else None, "rep": user_names.get(r) if r else None}
+
+    # ── Won: jobs by the month of their customer PO ──
+    projects = (await db.scalars(select(Project).where(Project.is_deleted.is_(False)))).all()
+    won = []
+    for p in projects:
+        d = p.po_date or (p.created_at.date() if p.created_at else today)
+        per = f"{d.year:04d}-{d.month:02d}"
+        if per in periods:
+            won.append({"id": str(p.id), "code": p.code, "customer": cust(p.customer_id),
+                        "customer_id": str(p.customer_id) if p.customer_id else None,
+                        **rep_fields(p.customer_id), "value": float(p.po_value or 0),
+                        "date": d, "period": per, "status": p.status, "link": f"/projects/{p.id}"})
+    won.sort(key=lambda r: (r["date"], r["code"] or ""), reverse=True)
+
+    targets = (await db.execute(
+        select(SalesTarget.user_id, SalesTarget.period, SalesTarget.target_amount)
+        .where(SalesTarget.period.in_(periods)))).all()
+    target_by_period: dict = defaultdict(float)
+    target_by_rep: dict = {}
+    target_by_rep_period: dict = defaultdict(float)
+    for uid, per, amt in targets:
+        target_by_period[per] += float(amt or 0)
+        target_by_rep_period[(str(uid), per)] += float(amt or 0)
+        if per == this_period:
+            target_by_rep[str(uid)] = float(amt or 0)
+
+    # ── Pipeline: open quotations with the customer ──
+    quotes = await watched_quotes(db, now)
+    for q in quotes:
+        q["rep"] = user_names.get(UUID(q["rep_id"])) if q["rep_id"] else None
+        q["link"] = f"/quotations/{q['id']}"
+    quotes.sort(key=lambda q: -q["days"])
+
+    # ── Win rate: jobs won vs quotes lost, decided in the window ──
+    async def decided(since: datetime, until: datetime) -> list[dict]:
+        out = []
+        for p in projects:
+            ca = p.created_at if (p.created_at is None or p.created_at.tzinfo) else p.created_at.replace(tzinfo=UTC)
+            if ca and since <= ca < until:
+                out.append({"id": str(p.id), "outcome": "won", "label": p.code, "customer": cust(p.customer_id),
+                            **rep_fields(p.customer_id), "value": float(p.po_value or 0),
+                            "date": ca, "reason": None, "link": f"/projects/{p.id}"})
+        lost = (await db.scalars(select(Quotation).where(
+            Quotation.status == "lost", Quotation.is_deleted.is_(False),
+            Quotation.lost_at >= since, Quotation.lost_at < until))).all()
+        for q in lost:
+            out.append({"id": str(q.id), "outcome": "lost", "label": q.number, "customer": cust(q.customer_id),
+                        **rep_fields(q.customer_id), "value": float(q.total or 0),
+                        "date": q.lost_at, "reason": q.lost_reason, "link": f"/quotations/{q.id}"})
+        out.sort(key=lambda r: r["date"], reverse=True)
+        return out
+
+    decided_now = await decided(now - timedelta(days=90), now)
+    decided_prev = await decided(now - timedelta(days=180), now - timedelta(days=90))
+
+    # ── Cash collected: this month so far vs the same days last month ──
+    lm_start = (month_start - timedelta(days=1)).replace(day=1)
+    lm_until = lm_start + timedelta(days=today.day)
+
+    def _at(d: date) -> datetime:
+        return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+    async def payments(a: date, b: date) -> list[dict]:
+        rows = (await db.execute(
+            select(Payment, Invoice).join(Invoice, Invoice.id == Payment.invoice_id)
+            .where(Payment.paid_at >= _at(a), Payment.paid_at < _at(b))
+            .order_by(Payment.paid_at.desc()))).all()
+        return [{"id": str(pay.id), "invoice": inv.number, "invoice_id": str(inv.id),
+                 "customer": cust(inv.customer_id), **rep_fields(inv.customer_id),
+                 "amount": float(pay.amount or 0), "date": pay.paid_at, "method": pay.method,
+                 "reversal": bool(pay.reverses_payment_id), "link": f"/invoices/{inv.id}"} for pay, inv in rows]
+
+    cash = await payments(month_start, today + timedelta(days=1))
+    cash_prev = sum(r["amount"] for r in await payments(lm_start, lm_until))
+
+    # ── Overdue receivables: unpaid invoices more than 30 days past due ──
+    paid_by_inv = dict((await db.execute(
+        select(Payment.invoice_id, func.sum(Payment.amount)).group_by(Payment.invoice_id))).all())
+    overdue = []
+    for inv in (await db.scalars(select(Invoice).where(
+            Invoice.status.in_(OUTSTANDING_INVOICE_STATUSES),
+            Invoice.due_date.isnot(None), Invoice.due_date < today - timedelta(days=30)))).all():
+        left = float(inv.total or 0) - float(paid_by_inv.get(inv.id) or 0)
+        if left > 0.5:
+            overdue.append({"id": str(inv.id), "invoice": inv.number, "customer": cust(inv.customer_id),
+                            **rep_fields(inv.customer_id), "total": float(inv.total or 0), "left": left,
+                            "due_date": inv.due_date, "days_overdue": (today - inv.due_date).days,
+                            "link": f"/invoices/{inv.id}"})
+    overdue.sort(key=lambda r: -r["left"])
+
+    # ── Projects at risk ──
+    open_pos = (await db.scalars(select(SupplierPO).where(
+        SupplierPO.status.in_(("open", "pending_approval")), SupplierPO.eta.isnot(None)))).all()
+    eta_by_project: dict = {}
+    for po in open_pos:
+        for pid in {str(po.project_id)} | {str(x) for x in (po.project_ids or [])}:
+            if pid and pid != "None" and (pid not in eta_by_project or po.eta > eta_by_project[pid][0]):
+                eta_by_project[pid] = (po.eta, po.number, str(po.id))
+    at_risk = []
+    for p in projects:
+        if p.status in DONE_PROJECT or p.customer_received_at:
+            continue
+        promised = p.target_delivery or p.est_delivery_date
+        if not promised:
+            continue
+        eta = eta_by_project.get(str(p.id))
+        base = {"id": str(p.id), "code": p.code, "customer": cust(p.customer_id),
+                **rep_fields(p.customer_id), "status": p.status, "promised": promised,
+                "value": float(p.po_value or 0), "eta": eta[0] if eta else None,
+                "supplier_po": eta[1] if eta else None,
+                "supplier_po_link": f"/purchase-orders/{eta[2]}" if eta else None,
+                "link": f"/projects/{p.id}"}
+        if promised < today:
+            late = (today - promised).days
+            at_risk.append({**base, "level": "late", "days_late": late,
+                            "why": f"Promised {promised:%d %b}, now {late} days late"})
+        elif eta and eta[0] > promised:
+            at_risk.append({**base, "level": "at_risk", "days_late": None,
+                            "why": f"Promised {promised:%d %b} · supplier ETA {eta[0]:%d %b} ({eta[1]})"})
+    at_risk.sort(key=lambda r: (r["level"] != "late", r["promised"]))
+
+    return {
+        "periods": periods, "this_period": this_period, "days_left": days_in_month - today.day,
+        "reps": reps, "won": won, "target_by_period": target_by_period, "target_by_rep": target_by_rep,
+        "target_by_rep_period": target_by_rep_period,
+        "quotes": quotes, "decided": decided_now, "decided_prev": decided_prev,
+        "cash": cash, "cash_prev": cash_prev, "overdue": overdue, "at_risk": at_risk,
+    }
+
+
+def _rate(rows: list[dict]) -> int | None:
+    w = len([r for r in rows if r["outcome"] == "won"])
+    return round(100 * w / len(rows)) if rows else None
+
+
+def _headline(f: dict, rep_id: str | None = None) -> dict:
+    """The cockpit's figures, worked out from the lists (optionally one rep's)."""
+    def mine(rows):
+        return rows if rep_id is None else [r for r in rows if r["rep_id"] == rep_id]
+
+    won = mine(f["won"])
+    won_by_period = {p: sum(r["value"] for r in won if r["period"] == p) for p in f["periods"]}
+    won_month = won_by_period[f["this_period"]]
+    target = (f["target_by_rep"].get(rep_id) if rep_id
+              else f["target_by_period"].get(f["this_period"], 0.0))
+    quotes = mine(f["quotes"])
+    cold = [q for q in quotes if q["days"] >= GOING_COLD_DAYS]
+    decided, decided_prev = mine(f["decided"]), mine(f["decided_prev"])
+    cash, overdue, at_risk = mine(f["cash"]), mine(f["overdue"]), mine(f["at_risk"])
+    return {
+        "won_month": won_month, "target_month": target or 0.0,
+        "target_pct": round(100 * won_month / target) if target else None,
+        "days_left": f["days_left"],
+        "won_spark": [won_by_period[p] for p in f["periods"]],
+        "won_jobs": len([r for r in won if r["period"] == f["this_period"]]),
+        "pipeline": sum(q["total"] for q in quotes), "pipeline_quotes": len(quotes),
+        "win_rate": _rate(decided), "win_rate_prev": _rate(decided_prev), "decided": len(decided),
+        "wins": len([r for r in decided if r["outcome"] == "won"]),
+        "cash_mtd": sum(r["amount"] for r in cash), "cash_prev_same_days": f["cash_prev"] if rep_id is None else None,
+        "overdue": sum(r["left"] for r in overdue),
+        "overdue_customers": len({r["customer"] for r in overdue}),
+        "going_cold": len(cold), "going_cold_value": sum(q["total"] for q in cold),
+        "cold": len([q for q in cold if q["days"] >= COLD_DAYS]),
+        "at_risk": len(at_risk), "late": len([r for r in at_risk if r["level"] == "late"]),
+    }
+
+
+def _team_row(f: dict, rep: User) -> dict:
+    h = _headline(f, str(rep.id))
+    return {
+        "id": str(rep.id), "name": rep.full_name, "won_mtd": h["won_month"],
+        "target": f["target_by_rep"].get(str(rep.id)), "target_pct": h["target_pct"],
+        "pipeline": h["pipeline"], "open_quotes": h["pipeline_quotes"], "win_rate": h["win_rate"],
+        "going_cold": h["going_cold"], "going_cold_value": h["going_cold_value"], "cold": h["cold"],
+    }
+
 
 @router.get("/director")
 async def director_dashboard(
@@ -160,11 +364,6 @@ async def director_dashboard(
 
     now = datetime.now(UTC)
     today = _today()
-    month_start = today.replace(day=1)
-    periods = _months_back(today, 6)
-    this_period = periods[-1]
-    days_in_month = ((month_start + timedelta(days=32)).replace(day=1) - month_start).days
-    days_left = days_in_month - today.day
 
     # ── Waiting on you ──
     items = await inbox(db=db, user=me) or []
@@ -200,150 +399,21 @@ async def director_dashboard(
         })
     waiting.sort(key=lambda w: w["since"] or now)
 
-    # ── Projects, money, pipeline ──
-    projects = (await db.execute(
-        select(Project, Customer.sales_pic_id)
-        .join(Customer, Customer.id == Project.customer_id, isouter=True)
-        .where(Project.is_deleted.is_(False)))).all()
-
-    def period_of(p: Project) -> str:
-        d = p.po_date or (p.created_at.date() if p.created_at else today)
-        return f"{d.year:04d}-{d.month:02d}"
-
-    won_by_period: dict = defaultdict(float)
-    won_mtd_by_rep: dict = defaultdict(float)
-    for p, rep in projects:
-        per = period_of(p)
-        won_by_period[per] += float(p.po_value or 0)
-        if per == this_period and rep:
-            won_mtd_by_rep[rep] += float(p.po_value or 0)
-
-    targets = (await db.execute(
-        select(SalesTarget.user_id, SalesTarget.period, SalesTarget.target_amount)
-        .where(SalesTarget.period.in_(periods)))).all()
-    target_by_period: dict = defaultdict(float)
-    target_by_rep: dict = {}
-    for uid, per, amt in targets:
-        target_by_period[per] += float(amt or 0)
-        if per == this_period:
-            target_by_rep[uid] = float(amt or 0)
-
-    won_month = won_by_period.get(this_period, 0.0)
-    target_month = target_by_period.get(this_period, 0.0)
-
-    quotes = await watched_quotes(db, now)
-    pipeline_total = sum(q["total"] for q in quotes)
-
-    # Win rate: jobs won vs quotes lost, decided in the window.
-    async def win_rate(since: datetime, until: datetime) -> tuple[int, int, dict]:
-        wins = (await db.execute(
-            select(Customer.sales_pic_id, func.count(Project.id))
-            .join(Customer, Customer.id == Project.customer_id, isouter=True)
-            .where(Project.is_deleted.is_(False), Project.created_at >= since, Project.created_at < until)
-            .group_by(Customer.sales_pic_id))).all()
-        losses = (await db.execute(
-            select(Customer.sales_pic_id, func.count(Quotation.id))
-            .join(Customer, Customer.id == Quotation.customer_id, isouter=True)
-            .where(Quotation.status == "lost", Quotation.is_deleted.is_(False),
-                   Quotation.lost_at >= since, Quotation.lost_at < until)
-            .group_by(Customer.sales_pic_id))).all()
-        per_rep: dict = defaultdict(lambda: [0, 0])
-        for rep, n in wins:
-            per_rep[rep][0] += n
-        for rep, n in losses:
-            per_rep[rep][1] += n
-        return sum(n for _, n in wins), sum(n for _, n in losses), per_rep
-
-    w, l, rate_by_rep = await win_rate(now - timedelta(days=90), now)
-    pw, pl, _ = await win_rate(now - timedelta(days=180), now - timedelta(days=90))
-    rate = round(100 * w / (w + l)) if (w + l) else None
-    prev_rate = round(100 * pw / (pw + pl)) if (pw + pl) else None
-
-    # Cash collected: this month so far vs the same days last month.
-    lm_start = (month_start - timedelta(days=1)).replace(day=1)
-    lm_until = lm_start + timedelta(days=today.day)
-
-    async def collected(a: date, b: date) -> float:
-        v = await db.scalar(select(func.coalesce(func.sum(Payment.amount), 0)).where(
-            Payment.paid_at >= datetime(a.year, a.month, a.day, tzinfo=UTC),
-            Payment.paid_at < datetime(b.year, b.month, b.day, tzinfo=UTC)))
-        return float(v or 0)
-    cash_mtd = await collected(month_start, today + timedelta(days=1))
-    cash_prev = await collected(lm_start, lm_until)
-
-    # Overdue receivables: unpaid invoices more than 30 days past their due date.
-    paid_by_inv = dict((await db.execute(
-        select(Payment.invoice_id, func.sum(Payment.amount)).group_by(Payment.invoice_id))).all())
-    overdue_rows = (await db.execute(
-        select(Invoice, Customer.company_name)
-        .join(Customer, Customer.id == Invoice.customer_id, isouter=True)
-        .where(Invoice.status.in_(OUTSTANDING_INVOICE_STATUSES),
-               Invoice.due_date.isnot(None), Invoice.due_date < today - timedelta(days=30)))).all()
-    overdue_total, overdue_customers = 0.0, set()
-    for inv, cname in overdue_rows:
-        left = float(inv.total or 0) - float(paid_by_inv.get(inv.id) or 0)
-        if left > 0.5:
-            overdue_total += left
-            overdue_customers.add(cname)
-
-    # ── Projects at risk ──
-    open_pos = (await db.scalars(select(SupplierPO).where(
-        SupplierPO.status.in_(("open", "pending_approval")), SupplierPO.eta.isnot(None)))).all()
-    eta_by_project: dict = {}
-    for po in open_pos:
-        for pid in {str(po.project_id)} | {str(x) for x in (po.project_ids or [])}:
-            if pid and pid != "None" and (pid not in eta_by_project or po.eta > eta_by_project[pid][0]):
-                eta_by_project[pid] = (po.eta, po.number)
-    at_risk = []
-    cust_names = dict((await db.execute(select(Customer.id, Customer.company_name))).all())
-    for p, _rep in projects:
-        if p.status in DONE_PROJECT or p.customer_received_at:
-            continue
-        promised = p.target_delivery or p.est_delivery_date
-        if not promised:
-            continue
-        eta = eta_by_project.get(str(p.id))
-        if promised < today:
-            at_risk.append({"id": str(p.id), "code": p.code, "customer": cust_names.get(p.customer_id),
-                            "status": p.status, "level": "late", "promised": promised,
-                            "why": f"Promised {promised:%d %b}, now {(today - promised).days} days late"})
-        elif eta and eta[0] > promised:
-            at_risk.append({"id": str(p.id), "code": p.code, "customer": cust_names.get(p.customer_id),
-                            "status": p.status, "level": "at_risk", "promised": promised,
-                            "why": f"Promised {promised:%d %b} · supplier ETA {eta[0]:%d %b} ({eta[1]})"})
-    at_risk.sort(key=lambda r: (r["level"] != "late", r["promised"]))
-
-    # ── Sales team ──
-    reps = (await db.scalars(select(User).where(User.role == "sales", User.is_active.is_(True))
-                             .order_by(User.full_name))).all()
-    team = []
-    for r in reps:
-        mine = [q for q in quotes if q["rep_id"] == str(r.id)]
-        cold = [q for q in mine if q["days"] >= GOING_COLD_DAYS]
-        rw, rl = rate_by_rep.get(r.id, [0, 0])
-        target = target_by_rep.get(r.id)
-        won = won_mtd_by_rep.get(r.id, 0.0)
-        team.append({
-            "id": str(r.id), "name": r.full_name, "won_mtd": won, "target": target,
-            "target_pct": round(100 * won / target) if target else None,
-            "pipeline": sum(q["total"] for q in mine), "open_quotes": len(mine),
-            "win_rate": round(100 * rw / (rw + rl)) if (rw + rl) else None,
-            "going_cold": len(cold), "going_cold_value": sum(q["total"] for q in cold),
-            "cold": len([q for q in cold if q["days"] >= COLD_DAYS]),
-        })
+    f = await _director_facts(db, now, today)
+    k = _headline(f)
+    team = [_team_row(f, r) for r in f["reps"]]
     team.sort(key=lambda t: (-t["won_mtd"], -t["pipeline"]))
 
     # ── Notes worked out from the data ──
     notes = []
     worst = max(team, key=lambda t: (t["cold"], t["going_cold"]), default=None)
     if worst and worst["going_cold"] >= 3:
-        notes.append({"kind": "cold_rep", "name": worst["name"], "n": worst["going_cold"],
+        notes.append({"kind": "cold_rep", "id": worst["id"], "name": worst["name"], "n": worst["going_cold"],
                       "cold": worst["cold"], "value": worst["going_cold_value"]})
-    if overdue_customers:
-        biggest = max(((cname, float(inv.total or 0) - float(paid_by_inv.get(inv.id) or 0))
-                       for inv, cname in overdue_rows), key=lambda x: x[1], default=(None, 0))
-        notes.append({"kind": "overdue", "value": overdue_total, "customers": len(overdue_customers),
-                      "top": biggest[0], "top_value": biggest[1]})
+    if f["overdue"]:
+        top = f["overdue"][0]
+        notes.append({"kind": "overdue", "value": k["overdue"], "customers": k["overdue_customers"],
+                      "top": top["customer"], "top_value": top["left"]})
 
     return {
         "as_of": today,
@@ -354,24 +424,55 @@ async def director_dashboard(
                               "oldest_days": age(to_price[0][0].priced_at or to_price[0][0].updated_at) if to_price else None},
             "other_approvals": {"n": len(other_items),
                                 "kinds": sorted({i["target_type"] for i in other_items})},
-            "projects_at_risk": {"n": len(at_risk), "late": len([a for a in at_risk if a["level"] == "late"])},
+            "projects_at_risk": {"n": k["at_risk"], "late": k["late"]},
         },
-        "kpis": {
-            "won_month": won_month, "target_month": target_month,
-            "target_pct": round(100 * won_month / target_month) if target_month else None,
-            "days_left": days_left,
-            "won_spark": [won_by_period.get(p, 0.0) for p in periods],
-            "pipeline": pipeline_total, "pipeline_quotes": len(quotes),
-            "win_rate": rate, "win_rate_prev": prev_rate, "decided": w + l,
-            "cash_mtd": cash_mtd, "cash_prev_same_days": cash_prev,
-            "overdue": overdue_total, "overdue_customers": len(overdue_customers),
-        },
-        "won_vs_target": [{"period": p, "won": won_by_period.get(p, 0.0),
-                           "target": target_by_period.get(p, 0.0)} for p in periods],
+        "kpis": k,
+        "won_vs_target": [{"period": p, "won": k["won_spark"][i],
+                           "target": f["target_by_period"].get(p, 0.0)} for i, p in enumerate(f["periods"])],
         "waiting": waiting[:limit], "waiting_total": len(waiting),
         "team": team,
-        "at_risk": at_risk[:limit],
+        "at_risk": f["at_risk"][:limit],
         "notes": notes,
+    }
+
+
+@router.get("/director/detail")
+async def director_detail(
+    db: AsyncSession = Depends(get_db),
+    me: User = Depends(require(Role.DIRECTOR, Role.MANAGER)),
+    rep: UUID | None = Query(None, description="Only this salesperson's customers"),
+):
+    """The rows behind every cockpit figure — the same rows the figures add up.
+
+    With `rep`, everything is narrowed to that salesperson's customers and the
+    headline matches their line in the sales-team table.
+    """
+    now = datetime.now(UTC)
+    today = _today()
+    f = await _director_facts(db, now, today)
+    rep_id = str(rep) if rep else None
+    person = None
+    if rep_id:
+        u = await db.get(User, rep)
+        if not u:
+            raise HTTPException(404, "Salesperson not found")
+        person = _team_row(f, u)
+
+    def mine(rows):
+        return rows if rep_id is None else [r for r in rows if r["rep_id"] == rep_id]
+
+    return {
+        "as_of": today, "periods": f["periods"], "this_period": f["this_period"],
+        "rep": person,
+        "headline": _headline(f, rep_id),
+        "targets": [f["target_by_rep_period"].get((rep_id, p), 0.0) if rep_id
+                    else f["target_by_period"].get(p, 0.0) for p in f["periods"]],
+        "won": mine(f["won"]),
+        "pipeline": mine(f["quotes"]),
+        "decided": mine(f["decided"]),
+        "cash": mine(f["cash"]),
+        "overdue": mine(f["overdue"]),
+        "at_risk": mine(f["at_risk"]),
     }
 
 

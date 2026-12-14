@@ -123,6 +123,32 @@ async def main():
           wq[ids["q_cold"]]["days"] == 0 and wq[ids["q_cold"]]["state"] == "warm", str(wq[ids["q_cold"]]))
     check("…and the rep's going-cold count drops by one", me2["going_cold"] == base_cold - 1, f"{base_cold} → {me2['going_cold']}")
 
+    # ── Behind the figures: each tile's page adds up to the tile ──
+    r = await c.get("/dashboard/director/detail", headers=d)
+    check("the figures page loads", r.status_code == 200, r.text[:200])
+    det, k = r.json(), dd2["kpis"]
+    near = lambda a, b: abs((a or 0) - (b or 0)) < 0.01
+    check("won-this-month rows add up to the tile",
+          near(sum(x["value"] for x in det["won"] if x["period"] == det["this_period"]), k["won_month"]))
+    check("pipeline rows add up to the tile",
+          near(sum(x["total"] for x in det["pipeline"]), k["pipeline"]) and len(det["pipeline"]) == k["pipeline_quotes"])
+    wins = len([x for x in det["decided"] if x["outcome"] == "won"])
+    check("win-rate rows give the tile's rate",
+          len(det["decided"]) == k["decided"] and k["win_rate"] == (round(100 * wins / len(det["decided"])) if det["decided"] else None))
+    check("cash rows add up to the tile", near(sum(x["amount"] for x in det["cash"]), k["cash_mtd"]))
+    check("overdue rows add up to the tile", near(sum(x["left"] for x in det["overdue"]), k["overdue"]))
+    check("projects-at-risk page lists every one the door counts",
+          len(det["at_risk"]) == dd2["doors"]["projects_at_risk"]["n"] and any(x["id"] == ids["late"] for x in det["at_risk"]))
+    rr = (await c.get("/dashboard/director/detail", headers=d, params={"rep": me2["id"]})).json()
+    check("a salesperson's page shows the same line as the team table", rr["rep"] == me2, f"{rr['rep']} vs {me2}")
+    check("…its won rows add up to their Won figure",
+          near(sum(x["value"] for x in rr["won"] if x["period"] == rr["this_period"]), me2["won_mtd"]))
+    check("…its pipeline rows add up to their Pipeline figure",
+          near(sum(x["total"] for x in rr["pipeline"]), me2["pipeline"]) and all(x["rep_id"] == me2["id"] for x in rr["pipeline"]))
+    check("…and only their customers' quotes are on it",
+          any(x["id"] == ids["q_cold"] for x in rr["pipeline"]))
+    check("sales can't open the figures page", (await c.get("/dashboard/director/detail", headers=s1)).status_code == 403)
+
     # ── Purchasing ──
     r = await c.get("/dashboard/purchasing", headers=pur, params={"limit": 1000})
     check("purchasing dashboard loads", r.status_code == 200, r.text[:200])

@@ -49,12 +49,17 @@ export function Door({ n, label, sub, tone, to }: {
   );
 }
 
-export function Kpi({ label, value, foot, delta, deltaGood, spark }: {
+/** A headline figure. With `to`, the whole tile opens the list it totals. */
+export function Kpi({ label, value, foot, delta, deltaGood, spark, to, active }: {
   label: string; value: string; foot?: ReactNode; delta?: string | null; deltaGood?: boolean; spark?: number[];
+  to?: string; active?: boolean;
 }) {
-  return (
-    <div className="card p-4 min-w-0">
-      <div className="text-[11px] uppercase tracking-[0.14em] font-semibold text-ink-500 truncate">{label}</div>
+  const body = (
+    <>
+      <div className="flex items-center gap-1 min-w-0">
+        <div className="text-[11px] uppercase tracking-[0.14em] font-semibold text-ink-500 truncate flex-1">{label}</div>
+        {to && <ArrowUpRight size={14} className="text-ink-400 shrink-0" />}
+      </div>
       <div className="flex items-end justify-between gap-2 mt-1">
         <div className="text-[24px] font-semibold tabular-nums text-ink-900 leading-tight whitespace-nowrap">{value}</div>
         {spark && spark.some((v) => v) && (
@@ -76,8 +81,11 @@ export function Kpi({ label, value, foot, delta, deltaGood, spark }: {
         )}
         {foot && <span className="text-ink-500 truncate">{foot}</span>}
       </div>
-    </div>
+    </>
   );
+  const cls = clsx("card p-4 min-w-0 block", to && "card-hover", active && "ring-2 ring-brand-500");
+  return to ? <Link to={to} className={cls} aria-current={active ? "page" : undefined}>{body}</Link>
+    : <div className={cls}>{body}</div>;
 }
 
 export function Panel({ title, sub, right, children, className }: {
