@@ -497,12 +497,9 @@ PRE_PRODUCTION = ("new", "purchasing", "drawing", "drawing_approved")
 WAREHOUSE_STAGES = ("production", "qc", "packaging")
 
 
-@router.get("/purchasing")
-async def purchasing_dashboard(
-    db: AsyncSession = Depends(get_db),
-    me: User = Depends(require(Role.PURCHASING, Role.DIRECTOR, Role.MANAGER)),
-    limit: int = Query(8, ge=1, le=1000, description="Rows per list"),
-):
+async def _purchasing_facts(db: AsyncSession, me: User) -> dict:
+    """Every list on the buying desk, in full. The tiles are their counts and
+    totals, so a tile and the page it opens always agree."""
     from app.api.v1.endpoints.operation import _can_see_project_customer, _logistics
     from app.services.stock_use import job_source
 
@@ -597,9 +594,12 @@ async def purchasing_dashboard(
     # ── Pick from stock: open pick-list work orders ──
     picks = [w for w in wos if w.stage == "warehousing" and not w.completed_at]
     proj_by_id = {str(p.id): p for p in projects}
-    pick_rows = [{"code": w.code, "project": proj_by_id.get(str(w.project_id)).code
-                  if proj_by_id.get(str(w.project_id)) else None,
-                  "link": f"/projects/{w.project_id}"} for w in picks]
+    pick_rows = [{"id": str(w.id), "code": w.code,
+                  "project": proj_by_id.get(str(w.project_id)).code if proj_by_id.get(str(w.project_id)) else None,
+                  "customer": cust_names.get(proj_by_id[str(w.project_id)].customer_id)
+                  if str(w.project_id) in proj_by_id else None,
+                  "days": _days(w.created_at, now), "link": f"/projects/{w.project_id}"} for w in picks]
+    pick_rows.sort(key=lambda r: -(r["days"] or 0))
 
     # ── Open supplier POs and what's arriving ──
     open_pos = [po for po in pos if po.status in ("open", "pending_approval")]
@@ -607,6 +607,17 @@ async def purchasing_dashboard(
     def idr(po: SupplierPO) -> float:
         rate = float(po.fx_rate or 1) if (po.currency or "IDR") != "IDR" else 1.0
         return float(po.total or 0) * rate
+
+    def linked_codes(po: SupplierPO) -> list[str]:
+        pids = [x for x in {str(po.project_id)} | {str(x) for x in (po.project_ids or [])} if x and x != "None"]
+        return [proj_by_id[x].code for x in pids if x in proj_by_id] or ["stock"]
+
+    open_po_rows = sorted(({
+        "id": str(po.id), "number": po.number, "supplier": sup_names.get(po.supplier_id),
+        "status": po.status, "projects": linked_codes(po), "eta": po.eta,
+        "currency": po.currency or "IDR", "total": float(po.total or 0), "value_idr": idr(po),
+        "days": _days(po.created_at, now), "link": f"/purchase-orders/{po.id}",
+    } for po in open_pos), key=lambda r: (r["eta"] is None, r["eta"] or today))
 
     shipments = []
     for po in open_pos:
@@ -634,16 +645,33 @@ async def purchasing_dashboard(
     week = [s for s in shipments if s["eta"] and today <= s["eta"] <= today + timedelta(days=7)]
 
     # ── Cost turnaround: request → costed, last 30 days vs the 30 before ──
-    async def turnaround(a: datetime, b: datetime):
-        rows = (await db.execute(select(PriceRequest.created_at, PriceRequest.priced_at).where(
-            PriceRequest.priced_at >= a, PriceRequest.priced_at < b))).all()
-        spans = [(pa - ca).total_seconds() / 86400 for ca, pa in rows if ca and pa and pa >= ca]
-        return round(sum(spans) / len(spans), 3) if spans else None
-    t_now = await turnaround(now - timedelta(days=30), now)
-    t_prev = await turnaround(now - timedelta(days=60), now - timedelta(days=30))
+    async def costed(a: datetime, b: datetime) -> list[dict]:
+        rows = (await db.scalars(select(PriceRequest).where(
+            PriceRequest.priced_at >= a, PriceRequest.priced_at < b)
+            .order_by(PriceRequest.priced_at.desc()))).all()
+        out = []
+        for pr in rows:
+            ca, pa = pr.created_at, pr.priced_at
+            if not ca or not pa:
+                continue
+            ca = ca if ca.tzinfo else ca.replace(tzinfo=UTC)
+            pa = pa if pa.tzinfo else pa.replace(tzinfo=UTC)
+            if pa < ca:
+                continue
+            out.append({"id": str(pr.id), "number": pr.number, "rep": names.get(pr.sales_pic_id),
+                        "lines": len(pr.items or []), "requested": ca, "costed": pa,
+                        "days_taken": round((pa - ca).total_seconds() / 86400, 3),
+                        "link": f"/price-requests?open={pr.id}"})
+        return out
+
+    def avg(rows: list[dict]):
+        return round(sum(r["days_taken"] for r in rows) / len(rows), 3) if rows else None
+    turnaround_rows = await costed(now - timedelta(days=30), now)
+    t_now = avg(turnaround_rows)
+    t_prev = avg(await costed(now - timedelta(days=60), now - timedelta(days=30)))
 
     return {
-        "as_of": today,
+        "as_of": today, "show_customer": show_customer,
         "doors": {
             "to_cost": {"n": len(to_cost_rows), "oldest_days": to_cost_rows[0]["days"] if to_cost_rows else None},
             "quotes_awaited": {"n": len(awaited_rows),
@@ -654,14 +682,44 @@ async def purchasing_dashboard(
             "picks": {"n": len(pick_rows)},
         },
         "kpis": {
-            "turnaround_days": t_now, "turnaround_prev": t_prev,
-            "open_pos": len(open_pos), "open_pos_value": sum(idr(p) for p in open_pos),
+            "turnaround_days": t_now, "turnaround_prev": t_prev, "turnaround_n": len(turnaround_rows),
+            "open_pos": len(open_po_rows), "open_pos_value": sum(r["value_idr"] for r in open_po_rows),
             "arriving_week": len(week), "arriving_week_late": len([s for s in week if s["level"] == "red"]),
         },
-        "to_cost": to_cost_rows[:limit],
-        "missing_wo": missing_wo[:limit],
-        "jobs_to_order": jobs_to_order[:limit],
-        "shipments": shipments[:limit],
-        "awaited": awaited_rows[:limit],
-        "picks": pick_rows[:limit],
+        "to_cost": to_cost_rows,
+        "missing_wo": missing_wo,
+        "jobs_to_order": jobs_to_order,
+        "shipments": shipments,
+        "arriving_week": week,
+        "awaited": awaited_rows,
+        "picks": pick_rows,
+        "open_pos": open_po_rows,
+        "turnaround": turnaround_rows,
     }
+
+
+LISTS_ON_DESK = ("to_cost", "missing_wo", "jobs_to_order", "shipments", "awaited", "picks")
+
+
+@router.get("/purchasing")
+async def purchasing_dashboard(
+    db: AsyncSession = Depends(get_db),
+    me: User = Depends(require(Role.PURCHASING, Role.DIRECTOR, Role.MANAGER)),
+    limit: int = Query(8, ge=1, le=1000, description="Rows per list"),
+):
+    f = await _purchasing_facts(db, me)
+    out = {k: f[k] for k in ("as_of", "doors", "kpis")}
+    for k in LISTS_ON_DESK:
+        out[k] = f[k][:limit]
+        out[f"{k}_total"] = len(f[k])
+    return out
+
+
+@router.get("/purchasing/detail")
+async def purchasing_detail(
+    db: AsyncSession = Depends(get_db),
+    me: User = Depends(require(Role.PURCHASING, Role.DIRECTOR, Role.MANAGER)),
+):
+    """The rows behind every buying-desk figure, in full. Purchasing stays
+    customer-blind here exactly as on the desk."""
+    return await _purchasing_facts(db, me)

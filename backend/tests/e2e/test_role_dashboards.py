@@ -177,6 +177,33 @@ async def main():
     check("…the director calling the same endpoint does",
           any(x["customer"] == f"PT DASH {TAG}" for x in full["missing_wo"] + full["jobs_to_order"]))
 
+    # ── Behind the buying desk: each list matches its door or tile ──
+    r = await c.get("/dashboard/purchasing/detail", headers=pur)
+    check("the buying-desk figures page loads", r.status_code == 200, r.text[:200])
+    pdet = r.json()
+    ps = (await c.get("/dashboard/purchasing", headers=pur)).json()
+    dr, pk = ps["doors"], ps["kpis"]
+    check("every door counts the rows of its list",
+          len(pdet["to_cost"]) == dr["to_cost"]["n"] and len(pdet["awaited"]) == dr["quotes_awaited"]["n"]
+          and len(pdet["jobs_to_order"]) == dr["jobs_to_order"]["n"] and len(pdet["missing_wo"]) == dr["missing_wo"]["n"]
+          and len(pdet["picks"]) == dr["picks"]["n"], str(dr))
+    check("…and each panel says how many rows it holds in all",
+          ps["missing_wo_total"] == dr["missing_wo"]["n"] and ps["to_cost_total"] == dr["to_cost"]["n"])
+    check("open supplier POs add up to the tile",
+          len(pdet["open_pos"]) == pk["open_pos"] and near(sum(x["value_idr"] for x in pdet["open_pos"]), pk["open_pos_value"]))
+    check("arriving this week lists the tile's shipments",
+          len(pdet["arriving_week"]) == pk["arriving_week"]
+          and len([x for x in pdet["arriving_week"] if x["level"] == "red"]) == pk["arriving_week_late"])
+    rows = pdet["turnaround"]
+    avg = round(sum(x["days_taken"] for x in rows) / len(rows), 3) if rows else None
+    check("cost turnaround is the average of the listed requests",
+          len(rows) == pk["turnaround_n"] and (avg is None and pk["turnaround_days"] is None or abs(avg - pk["turnaround_days"]) < 0.002),
+          f"{avg} vs {pk['turnaround_days']}")
+    check("purchasing's figures page never carries customer names",
+          all(x.get("customer") is None for x in pdet["missing_wo"] + pdet["jobs_to_order"] + pdet["picks"]))
+    check("sales can't open the buying-desk figures page",
+          (await c.get("/dashboard/purchasing/detail", headers=s1)).status_code == 403)
+
     # ── Gates ──
     check("sales can't open the director's dashboard", (await c.get("/dashboard/director", headers=s1)).status_code == 403)
     check("…or purchasing's", (await c.get("/dashboard/purchasing", headers=s1)).status_code == 403)

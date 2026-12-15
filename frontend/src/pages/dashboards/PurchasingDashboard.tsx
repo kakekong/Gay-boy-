@@ -25,6 +25,15 @@ interface Data {
   shipments: (Row & { number: string; supplier: string | null; projects: string[]; eta: string | null; level: "red" | "grey" | "green"; note: string })[];
   awaited: (Row & { number: string; supplier: string | null; days: number | null })[];
   picks: { code: string; project: string | null; link: string }[];
+  to_cost_total: number; missing_wo_total: number; jobs_to_order_total: number;
+  shipments_total: number; awaited_total: number; picks_total: number;
+}
+
+/** "All 177 →" when a panel shows only the first rows of its list. */
+function AllLink({ n, shown, to }: { n: number; shown: number; to: string }) {
+  const t = useT();
+  if (n <= shown) return null;
+  return <Link to={to} className="text-xs text-brand-700 hover:underline whitespace-nowrap">{t(`All ${n}`, `Semua ${n}`)} →</Link>;
 }
 
 const STAGES: Record<string, [string, string]> = {
@@ -73,34 +82,34 @@ export default function PurchasingDashboard({ name }: { name: string }) {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        <Door n={d.doors.to_cost.n} tone="red" to="/price-requests" label={t("Requests to cost", "Harga untuk dihitung")}
+        <Door n={d.doors.to_cost.n} tone="red" to="/desk/to-cost" label={t("Requests to cost", "Harga untuk dihitung")}
           sub={d.doors.to_cost.n ? t(`Oldest: ${ago(d.doors.to_cost.oldest_days, t)}`, `Terlama: ${ago(d.doors.to_cost.oldest_days, t)}`) : t("All costed", "Semua sudah")} />
-        <Door n={d.doors.quotes_awaited.n} tone="amber" to="/purchasing" label={t("Quotes awaited", "Menunggu supplier")}
+        <Door n={d.doors.quotes_awaited.n} tone="amber" to="/desk/awaited" label={t("Quotes awaited", "Menunggu supplier")}
           sub={d.doors.quotes_awaited.overdue ? t(`${d.doors.quotes_awaited.overdue} waiting 5+ days`, `${d.doors.quotes_awaited.overdue} menunggu 5+ hari`) : t("From suppliers", "Dari supplier")} />
-        <Door n={d.doors.jobs_to_order.n} tone="red" to="/purchasing" label={t("Jobs to order", "Job untuk dipesan")}
+        <Door n={d.doors.jobs_to_order.n} tone="red" to="/desk/to-order" label={t("Jobs to order", "Job untuk dipesan")}
           sub={t("No supplier PO yet", "Belum ada PO supplier")} />
-        <Door n={d.doors.missing_wo.n} tone="red" to="/projects" label={t("No work order", "Tanpa work order")}
+        <Door n={d.doors.missing_wo.n} tone="red" to="/desk/no-wo" label={t("No work order", "Tanpa work order")}
           sub={d.doors.missing_wo.red ? t(`${d.doors.missing_wo.red} already in production`, `${d.doors.missing_wo.red} sudah produksi`)
             : d.doors.missing_wo.ready ? t(`${d.doors.missing_wo.ready} ready to confirm`, `${d.doors.missing_wo.ready} siap dikonfirmasi`) : t("All set", "Semua beres")} />
-        <Door n={d.doors.picks.n} tone="emerald" to="/operation" label={t("Pick from stock", "Ambil dari stok")}
+        <Door n={d.doors.picks.n} tone="emerald" to="/desk/picks" label={t("Pick from stock", "Ambil dari stok")}
           sub={t("Open pick lists", "Pick list terbuka")} />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Kpi label={t("Avg cost turnaround", "Rata-rata waktu hitung")}
+        <Kpi to="/desk/turnaround" label={t("Avg cost turnaround", "Rata-rata waktu hitung")}
           value={k.turnaround_days != null ? dur(k.turnaround_days) : "—"}
           delta={turnDelta && Math.abs(turnDelta) * 24 >= 1 ? `${dur(Math.abs(turnDelta))} ${t(turnDelta > 0 ? "faster" : "slower", turnDelta > 0 ? "lebih cepat" : "lebih lambat")}` : null}
           deltaGood={(turnDelta ?? 0) > 0} foot={t("request → costed · 30 days", "permintaan → dihitung · 30 hari")} />
-        <Kpi label={t("Supplier POs open", "PO supplier terbuka")} value={String(k.open_pos)}
+        <Kpi to="/desk/open-pos" label={t("Supplier POs open", "PO supplier terbuka")} value={String(k.open_pos)}
           foot={t(`${rp(k.open_pos_value)} not yet received`, `${rp(k.open_pos_value)} belum diterima`)} />
-        <Kpi label={t("Arriving this week", "Tiba minggu ini")} value={`${k.arriving_week}`}
+        <Kpi to="/desk/arriving" label={t("Arriving this week", "Tiba minggu ini")} value={`${k.arriving_week}`}
           foot={k.arriving_week_late ? t(`${k.arriving_week_late} late vs the customer's date`, `${k.arriving_week_late} terlambat vs tanggal pelanggan`)
             : t("shipments", "pengiriman")} />
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <Panel className="xl:col-span-2" title={t("Price requests to cost", "Permintaan harga untuk dihitung")}
-          sub={t("From sales · oldest first", "Dari sales · terlama dulu")}>
+          sub={t("From sales · oldest first", "Dari sales · terlama dulu")} right={<AllLink n={d.to_cost_total} shown={d.to_cost.length} to="/desk/to-cost" />}>
           {d.to_cost.length === 0 ? <Empty>{t("Nothing to cost. All caught up.", "Tidak ada yang perlu dihitung.")}</Empty> : (
             <div className="divide-y divide-ink-100">
               {d.to_cost.map((r) => (
@@ -119,7 +128,8 @@ export default function PurchasingDashboard({ name }: { name: string }) {
         </Panel>
 
         <Panel title={t("Projects missing work orders", "Proyek tanpa work order")}
-          sub={t("The warehouse can't see these until they have one", "Gudang belum bisa melihatnya sebelum ada work order")}>
+          sub={t("The warehouse can't see these until they have one", "Gudang belum bisa melihatnya sebelum ada work order")}
+          right={<AllLink n={d.missing_wo_total} shown={d.missing_wo.length} to="/desk/no-wo" />}>
           {d.missing_wo.length === 0 ? <Empty>{t("Every job has its work order.", "Semua job punya work order.")}</Empty> : (
             <div className="space-y-2.5">
               {d.missing_wo.map((r) => {
@@ -144,7 +154,8 @@ export default function PurchasingDashboard({ name }: { name: string }) {
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <Panel className="xl:col-span-2" title={t("Incoming shipments", "Kiriman masuk")}
-          sub={t("Open supplier POs due in the next 3 weeks · problems first", "PO supplier terbuka 3 minggu ke depan · masalah dulu")}>
+          sub={t("Open supplier POs due in the next 3 weeks · problems first", "PO supplier terbuka 3 minggu ke depan · masalah dulu")}
+          right={<AllLink n={d.shipments_total} shown={d.shipments.length} to="/desk/arriving?span=three" />}>
           {d.shipments.length === 0 ? <Empty>{t("Nothing due in the next 3 weeks.", "Tidak ada yang jatuh tempo 3 minggu ke depan.")}</Empty> : (
             <div className="space-y-2">
               {d.shipments.map((s) => {
@@ -166,7 +177,8 @@ export default function PurchasingDashboard({ name }: { name: string }) {
         </Panel>
 
         <div className="space-y-4 min-w-0">
-          <Panel title={t("Supplier quotes awaited", "Menunggu harga supplier")} sub={t("Asked, no price back yet", "Sudah diminta, belum ada harga")}>
+          <Panel title={t("Supplier quotes awaited", "Menunggu harga supplier")} sub={t("Asked, no price back yet", "Sudah diminta, belum ada harga")}
+            right={<AllLink n={d.awaited_total} shown={d.awaited.length} to="/desk/awaited" />}>
             {d.awaited.length === 0 ? <Empty>{t("No open requests to suppliers.", "Tidak ada permintaan terbuka.")}</Empty> : (
               <div className="divide-y divide-ink-100 text-sm">
                 {d.awaited.map((a) => (
@@ -179,7 +191,8 @@ export default function PurchasingDashboard({ name }: { name: string }) {
               </div>
             )}
           </Panel>
-          <Panel title={t("Jobs to order", "Job untuk dipesan")} sub={t("Won, no supplier PO yet", "Menang, belum ada PO supplier")}>
+          <Panel title={t("Jobs to order", "Job untuk dipesan")} sub={t("Won, no supplier PO yet", "Menang, belum ada PO supplier")}
+            right={<AllLink n={d.jobs_to_order_total} shown={d.jobs_to_order.length} to="/desk/to-order" />}>
             {d.jobs_to_order.length === 0 ? <Empty>{t("Every job is ordered.", "Semua job sudah dipesan.")}</Empty> : (
               <div className="divide-y divide-ink-100 text-sm">
                 {d.jobs_to_order.map((j) => (
