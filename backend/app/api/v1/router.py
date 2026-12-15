@@ -24,6 +24,7 @@ from app.api.v1.endpoints import (
     customers,
     dashboards,
     role_dashboards,
+    sales_home,
     employees,
     feedback,
     finance,
@@ -106,6 +107,7 @@ api_router.include_router(price_requests.router, prefix="/price-requests", tags=
 api_router.include_router(kpi.router, prefix="/kpi", tags=["kpi"])
 api_router.include_router(dashboards.router, prefix="/dashboard", tags=["dashboard"])
 api_router.include_router(role_dashboards.router, prefix="/dashboard", tags=["dashboard"])
+api_router.include_router(sales_home.router, prefix="/dashboard", tags=["dashboard"])
 api_router.include_router(calendar.router, prefix="/calendar", tags=["calendar"])
 api_router.include_router(chat.router, prefix="/chat", tags=["chat"])
 api_router.include_router(comments.router, prefix="/comments", tags=["comments"])

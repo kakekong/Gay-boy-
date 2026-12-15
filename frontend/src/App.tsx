@@ -15,6 +15,7 @@ import ApprovalsPage from "@/pages/Approvals";
 
 const CustomerDetailPage   = lazy(() => import("@/pages/CustomerDetail"));
 const CockpitDetailPage    = lazy(() => import("@/pages/dashboards/CockpitDetail"));
+const MyDetailPage         = lazy(() => import("@/pages/dashboards/MyDetail"));
 const QuotationDetailPage  = lazy(() => import("@/pages/QuotationDetail"));
 const CalendarPage         = lazy(() => import("@/pages/Calendar"));
 const ChartOfAccountsPage  = lazy(() => import("@/pages/ChartOfAccounts"));
@@ -190,6 +191,7 @@ function MainApp() {
           <Route path="/" element={<DashboardPage />} />
           <Route path="/cockpit/rep/:id" element={<RequireRole roles={["director", "manager"]}><CockpitDetailPage /></RequireRole>} />
           <Route path="/cockpit/:metric" element={<RequireRole roles={["director", "manager"]}><CockpitDetailPage /></RequireRole>} />
+          <Route path="/my/:list" element={<RequireRole roles={["sales"]}><MyDetailPage /></RequireRole>} />
           <Route path="/customers" element={
             <RequireRole roles={["sales", "purchasing", "finance", "hr", "manager", "director"]}>
               <CustomersPage />

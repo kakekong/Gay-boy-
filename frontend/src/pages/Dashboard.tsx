@@ -12,6 +12,7 @@ import { useT, T } from "@/store/lang";
 import { poll } from "@/lib/activity";
 import DirectorDashboard from "@/pages/dashboards/DirectorDashboard";
 import PurchasingDashboard from "@/pages/dashboards/PurchasingDashboard";
+import SalesDashboard from "@/pages/dashboards/SalesDashboard";
 
 export default function DashboardPage() {
   const user = useAuthStore((s) => s.user);
@@ -19,6 +20,7 @@ export default function DashboardPage() {
   const first = user?.full_name?.split(" ")[0] ?? "";
   if (user?.role === "director") return <DirectorDashboard name={first} />;
   if (user?.role === "purchasing") return <PurchasingDashboard name={first} />;
+  if (user?.role === "sales") return <SalesDashboard name={first} />;
   return <GeneralDashboard />;
 }
 

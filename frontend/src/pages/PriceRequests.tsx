@@ -156,9 +156,11 @@ export default function PriceRequestsPage() {
   // don't have to hunt through the customer picker again.
   const [searchParams, setSearchParams] = useSearchParams();
   const prefillCustomerId = searchParams.get("customer");
+  // "New price request" on the sales home: /price-requests?new=1.
+  const wantNew = searchParams.get("new");
   useEffect(() => {
-    if (prefillCustomerId) setCreating(true);
-  }, [prefillCustomerId]);
+    if (prefillCustomerId || wantNew) setCreating(true);
+  }, [prefillCustomerId, wantNew]);
   // Deep link from a quotation / project: /price-requests?open=<id>
   // jumps straight into that PR's detail view.
   const openId = searchParams.get("open");
@@ -260,8 +262,9 @@ export default function PriceRequestsPage() {
           initialCustomerId={prefillCustomerId ?? ""}
           onClose={() => {
             setCreating(false);
-            if (prefillCustomerId) {
+            if (prefillCustomerId || wantNew) {
               searchParams.delete("customer");
+              searchParams.delete("new");
               setSearchParams(searchParams, { replace: true });
             }
           }}
