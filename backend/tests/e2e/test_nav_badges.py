@@ -60,6 +60,9 @@ async def main():
                 .get("claimable_jobs") or 0)
         if role in ("director", "finance"):
             want["pending_dp"] = await length("/customer-pos", h, status_eq="pending_finance")
+            # Commission claims waiting on finance: to approve, or approved and to pay.
+            want["commission_to_pay"] = (await length("/commissions", h, status_eq="pending")
+                                         + await length("/commissions", h, status_eq="approved"))
         got = {k: b.get(k) for k in want}
         check(f"{role}: every badge equals the list it opens", got == want, f"got {got} want {want}")
         extra = set(b) - set(want)

@@ -100,7 +100,11 @@ async def main():
     # sales users in the database and picking "the first sales" grabs one of
     # those, then asserts against sales2 — a test artifact that reads exactly
     # like a product bug.
-    s2_id=next(x["id"] for x in cands if x["name"]=="Sales Two")
+    # Asked for by name: the picker answers 25 at a time, and a test database
+    # holds more people than that once earlier runs have left theirs behind.
+    named=J(await c.get("/comments/mentionable",headers=s1,
+                        params={"owner_type":"quotation","owner_id":q,"q":"Sales Two"}))
+    s2_id=next(x["id"] for x in named if x["name"]=="Sales Two")
     before_q=(await c.get(f"/quotations/{q}",headers=s2)).status_code
     before_c=(await c.get(f"/customers/{cust}",headers=s2)).status_code
     r=await c.post("/comments",headers=s1,json={
