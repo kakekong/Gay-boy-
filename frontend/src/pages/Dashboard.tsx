@@ -13,6 +13,8 @@ import { poll } from "@/lib/activity";
 import DirectorDashboard from "@/pages/dashboards/DirectorDashboard";
 import PurchasingDashboard from "@/pages/dashboards/PurchasingDashboard";
 import SalesDashboard from "@/pages/dashboards/SalesDashboard";
+import FinanceDashboard from "@/pages/dashboards/FinanceDashboard";
+import AdminDashboard from "@/pages/dashboards/AdminDashboard";
 
 export default function DashboardPage() {
   const user = useAuthStore((s) => s.user);
@@ -21,6 +23,8 @@ export default function DashboardPage() {
   if (user?.role === "director") return <DirectorDashboard name={first} />;
   if (user?.role === "purchasing") return <PurchasingDashboard name={first} />;
   if (user?.role === "sales") return <SalesDashboard name={first} />;
+  if (user?.role === "finance") return <FinanceDashboard name={first} />;
+  if (user?.role === "admin") return <AdminDashboard name={first} />;
   return <GeneralDashboard />;
 }
 

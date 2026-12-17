@@ -77,3 +77,37 @@ export function Chips<T extends string>({ value, options, onChange }: {
     </div>
   );
 }
+
+/** One column of a SpecTable: a header and how to draw a row's cell. */
+export interface Col<R> { h: string; cell: (r: R) => ReactNode; right?: boolean }
+
+/**
+ * A list page's table from a column spec: each row opens `r.link`, the first
+ * 100 rows show (with "show all"), and the footer carries the count and,
+ * with `sum`, the total of that column — which is the figure that was clicked.
+ */
+export function SpecTable<R extends { id: string; link: string }>({ rows, cols, sum, noun }: {
+  rows: R[]; cols: Col<R>[]; sum?: { col: number; value: ReactNode }; noun: [string, string];
+}) {
+  const t = useT();
+  const [shown, more] = useCap(rows);
+  const foot = sum
+    ? <><td className={td} colSpan={sum.col}>{t(`${rows.length} ${noun[0]}`, `${rows.length} ${noun[1]}`)}</td>
+        <td className={clsx(td, num)}>{sum.value}</td>{cols.length - sum.col - 1 > 0 && <td className={td} colSpan={cols.length - sum.col - 1} />}</>
+    : <td className={td} colSpan={cols.length}>{t(`${rows.length} ${noun[0]}`, `${rows.length} ${noun[1]}`)}</td>;
+  return (
+    <>
+      <Table head={<>{cols.map((c, i) => <th key={i} className={clsx(th, c.right && "text-right")}>{c.h}</th>)}</>} foot={foot}>
+        {shown.map((r) => (
+          <Row key={r.id} to={r.link}>
+            {cols.map((c, i) => <td key={i} className={clsx(td, c.right && num)}>{c.cell(r)}</td>)}
+          </Row>
+        ))}
+      </Table>
+      {more}
+    </>
+  );
+}
+
+/** The record number in a list: a real link, in brand colour. */
+export const code = "font-mono text-xs font-semibold text-brand-700 hover:underline whitespace-nowrap";

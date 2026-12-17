@@ -283,6 +283,8 @@ function BackButton() {
 // `roles` lists. A custom role or per-user page override still wins over this.
 export const ROLE_PAGE_ALLOWLIST: Record<string, string[]> = {
   finance: [
+    "/",                 // their money-desk dashboard (first: where they land)
+    "/money",            // the lists behind each money-desk figure
     // Requests are addressed to finance — DP customer POs, and marking a deal
     // Won. Without this the sign-off was filed to a page they were redirected
     // away from, which is the quietest way to stall a queue: the request
@@ -349,6 +351,8 @@ export const ROLE_PAGE_ALLOWLIST: Record<string, string[]> = {
   // of scope. Personal utilities (attendance, chat, role guide) stay so
   // admin can clock in and read their own playbook.
   admin: [
+    "/",                // their paperwork-desk dashboard (first: where they land)
+    "/paperwork",       // the lists behind each paperwork-desk figure
     "/projects",
     "/deliveries",      // the delivery orders this desk raises
     "/invoices",        // and the invoices they raise beside them
