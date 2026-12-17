@@ -26,7 +26,9 @@ from app.models.attendance import Attendance
 from app.models.chat import ChatChannel, ChatChannelMember, ChatMessage
 from app.models.crm import Activity, Customer, Reminder
 from app.models.finance import Invoice, OUTSTANDING_INVOICE_STATUSES
-from app.models.operation import Drawing, Project
+from app.models.attachment import Attachment
+from app.models.commission import CommissionClaim
+from app.models.operation import DeliveryOrder, Drawing, Project
 from app.models.quotation import Quotation
 from app.models.user import User
 from app.core.config import settings
@@ -660,6 +662,76 @@ async def list_notifications(
                 "body": body,
                 "link": link,
                 "at": rem.due_at,
+            })
+
+    # 3b. Hand-offs that start finance's or admin's work. Each is also pushed
+    # the moment it happens (services/role_push), under the same id, so the
+    # sweeper only carries it if that push did not reach a device.
+    if role == Role.FINANCE:
+        # Invoices admin issued, waiting for finance's sign-off.
+        for inv, c in (await db.execute(
+                select(Invoice, Customer).join(Customer, Invoice.customer_id == Customer.id)
+                .where(Invoice.status == "pending_finance")
+                .order_by(Invoice.created_at.desc()).limit(100))).all():
+            items.append({
+                "id": f"invoice-approve:{inv.id}", "kind": "approval", "severity": "high",
+                "title": f"Invoice to approve: {inv.number}",
+                "body": f"{c.company_name} · Rp {float(inv.total or 0):,.0f}".replace(",", "."),
+                "link": f"/invoices/{inv.id}", "at": inv.created_at,
+            })
+        # A signed DO or shipping proof uploaded, not verified yet. The id
+        # carries the upload, so a re-upload (which clears verification) is
+        # announced again.
+        latest: dict = {}
+        for att in (await db.scalars(
+                select(Attachment).where(Attachment.owner_type == "delivery_order",
+                                         Attachment.description == "[proof]")
+                .order_by(Attachment.created_at.asc()))).all():
+            latest[att.owner_id] = att
+        if latest:
+            for d, pj, c in (await db.execute(
+                    select(DeliveryOrder, Project, Customer)
+                    .join(Project, DeliveryOrder.project_id == Project.id)
+                    .join(Customer, Project.customer_id == Customer.id)
+                    .where(DeliveryOrder.id.in_(list(latest)),
+                           DeliveryOrder.verified_at.is_(None),
+                           DeliveryOrder.status != "delivered",
+                           Project.is_deleted.is_(False)))).all():
+                att = latest[d.id]
+                items.append({
+                    "id": f"do-proof:{d.id}:{att.id}", "kind": "approval", "severity": "high",
+                    "title": f"Signed DO to verify: {d.number}",
+                    "body": f"{c.company_name} · {pj.code} · uploaded by admin",
+                    "link": f"/deliveries/{d.id}", "at": att.created_at,
+                })
+        # Commission approved, to pay with payroll.
+        for cl, u, pj in (await db.execute(
+                select(CommissionClaim, User, Project)
+                .join(User, CommissionClaim.beneficiary_id == User.id)
+                .join(Project, CommissionClaim.project_id == Project.id)
+                .where(CommissionClaim.status == "approved")
+                .order_by(CommissionClaim.decided_at.desc().nullslast()).limit(100))).all():
+            items.append({
+                "id": f"commission-pay:{cl.id}", "kind": "approval", "severity": "medium",
+                "title": f"Commission to pay: Rp {float(cl.amount or 0):,.0f}".replace(",", "."),
+                "body": f"{u.full_name} · {pj.code}",
+                "link": "/finance/commissions", "at": cl.decided_at or cl.created_at,
+            })
+    if role == Role.ADMIN:
+        # QC passed and no delivery order raised yet — the same rule as
+        # "Ready to ship" on the paperwork desk.
+        has_do = select(DeliveryOrder.project_id).where(DeliveryOrder.project_id == Project.id).exists()
+        for pj, c in (await db.execute(
+                select(Project, Customer).join(Customer, Project.customer_id == Customer.id)
+                .where(Project.qc_decision == "pass", Project.is_deleted.is_(False),
+                       Project.status.not_in(("delivered", "invoiced", "paid", "closed")),
+                       ~has_do)
+                .order_by(Project.qc_passed_at.desc().nullslast()).limit(100))).all():
+            items.append({
+                "id": f"qc-ready:{pj.id}", "kind": "stage_task", "severity": "high",
+                "title": f"Ready to ship: {pj.code}",
+                "body": f"{c.company_name} · QC passed: raise the delivery order",
+                "link": f"/projects/{pj.id}", "at": pj.qc_passed_at or pj.updated_at,
             })
 
     # 4. Drawings awaiting sign-off — decided internally by manager /

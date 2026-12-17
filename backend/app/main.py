@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
+import app.services.role_push  # noqa: F401,E402 — registers the hand-off push hooks
 from app.core.config import settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging

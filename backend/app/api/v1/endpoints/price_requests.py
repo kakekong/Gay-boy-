@@ -905,10 +905,11 @@ async def submit_price_request(
     await db.flush()
     # Tell purchasing now, on their phones — not on the sweeper's next tick.
     # Customer-blind, like their bell: the number and the size, no company.
-    from app.services.role_push import push_to_role
-    from app.services.webpush import fire_and_forget
+    # After the commit, so a tap on the alert never opens a request that
+    # isn't saved yet (or that a failure later in this request rolled back).
+    from app.services.role_push import after_commit, push_to_role
     n = len(pr.items or [])
-    fire_and_forget(push_to_role(
+    after_commit(db, lambda: push_to_role(
         "purchasing", title=f"New price request to cost: {pr.number}",
         body=f"{n} line{'s' if n != 1 else ''} waiting for your cost",
         url=f"/price-requests?open={pr.id}", item_id=f"pr-cost:{pr.id}"))

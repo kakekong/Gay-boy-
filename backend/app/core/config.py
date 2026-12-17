@@ -68,14 +68,16 @@ class Settings(BaseSettings):
     # and billed for it whether or not a single person was using the app. It
     # ran through a month's compute allowance on its own.
     #
-    # 15 minutes is well inside "a notification that nobody has a tab open
-    # for", and lets the compute sleep between ticks. When nothing is
+    # 5 minutes, so an alert the sweeper carries is never more than a few
+    # minutes behind (the hand-offs that start someone's work go out the
+    # moment they happen anyway: services/role_push). It runs only in working
+    # hours, when open tabs keep the database awake regardless. When nothing is
     # subscribed there is nothing to deliver at all, so it backs off to the
     # idle interval and stops touching the database almost entirely.
     #
     # Set WEBPUSH_SWEEP_SECONDS=0 to switch the sweeper off; pushes raised
     # inline by an event (a mention, a new discussion message) still go out.
-    WEBPUSH_SWEEP_SECONDS: int = 900
+    WEBPUSH_SWEEP_SECONDS: int = 300
     WEBPUSH_IDLE_SECONDS: int = 3600
     # ...and only during the working day (TIMEZONE). Outside these hours the
     # sweeper does not touch the database at all, so the compute can sleep

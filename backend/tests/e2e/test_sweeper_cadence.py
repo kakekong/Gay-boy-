@@ -92,9 +92,13 @@ async def main():
     check("...and idles slower still when nothing is subscribed",
           settings.WEBPUSH_IDLE_SECONDS >= settings.WEBPUSH_SWEEP_SECONDS,
           f"{settings.WEBPUSH_IDLE_SECONDS}s vs {settings.WEBPUSH_SWEEP_SECONDS}s")
-    per_day = 86_400 / settings.WEBPUSH_SWEEP_SECONDS
-    check("...which is under a hundred wake-ups a day, not a thousand",
-          per_day <= 100, f"{per_day:.0f}/day")
+    # It runs only in the working window, when open tabs keep the database
+    # awake anyway; outside it the sweeper does not touch the database.
+    a, b = (settings.WEBPUSH_ACTIVE_HOURS or "00:00-24:00").split("-")
+    hours = (int(b[:2]) * 60 + int(b[3:])) / 60 - (int(a[:2]) * 60 + int(a[3:])) / 60
+    per_day = hours * 3600 / settings.WEBPUSH_SWEEP_SECONDS
+    check("...which is at most 150 wake-ups a working day, not a thousand",
+          per_day <= 150, f"{per_day:.0f}/day over {hours:g} h")
 
     # ══ nothing subscribed ═══════════════════════════════════════════════════
     async with SessionLocal() as db:
