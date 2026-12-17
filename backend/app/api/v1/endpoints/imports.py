@@ -436,23 +436,44 @@ async def commit_accounts(
 
 # ── Parts catalogue ──────────────────────────────────────────────────────────
 
-async def _plan_items(db: AsyncSession, mapped: list[MappedItem]) -> list[dict]:
-    rows = (await db.execute(
-        select(InventoryItem.id, InventoryItem.sku, InventoryItem.name)
-    )).all()
-    by_sku = {s: i for i, s, _ in rows}
-    by_name = {(n or "").strip().lower(): s for _, s, n in rows}
+async def _plan_items(db: AsyncSession, mapped: list[MappedItem],
+                      recode: bool = False) -> list[dict]:
+    """What each row will do. With `recode`, a row whose code is new but
+    whose name is a part already in the system — found the way documents
+    find parts (stock_sync.ItemIndex: the name, then the name with spacing
+    and punctuation ignored) — gives that part the file's code instead of
+    creating a second one."""
+    from app.services.stock_sync import ItemIndex
+
+    items = (await db.scalars(select(InventoryItem))).all()
+    by_sku = {i.sku: i.id for i in items}
+    by_name = {(i.name or "").strip().lower(): i.sku for i in items}
+    index = ItemIndex(items)
+    taken: dict = {}      # part id → the row that re-codes it
 
     seen: set[str] = set()
     plan: list[dict] = []
     for row in mapped:
         warnings = list(row.warnings)
         action = "create"
-        if row.sku in by_sku:
+        current = None
+        if row.sku in by_sku or (recode and index.find(row.sku) is not None):
             action = "existing"
         elif row.sku in seen:
             action = "duplicate_in_file"
             warnings.append("this part number appears twice in the file")
+        elif recode:
+            hit = index.find(None, row.name)
+            if hit is not None and hit.id in taken:
+                action = "duplicate_in_file"
+                warnings.append(f"same part as row {taken[hit.id]} ({hit.sku} {hit.name})")
+            elif hit is not None:
+                action = "recode"
+                current = hit
+                taken[hit.id] = row.row_no
+                seen.add(row.sku)
+                warnings.append(f"{hit.sku} → {row.sku}: documents using {hit.sku} "
+                                f"follow, and {hit.sku} stays on the part as an old code")
         if action == "create":
             seen.add(row.sku)
             other = by_name.get(row.name.strip().lower())
@@ -464,6 +485,8 @@ async def _plan_items(db: AsyncSession, mapped: list[MappedItem]) -> list[dict]:
         plan.append({
             "row_no": row.row_no,
             "action": action,
+            "current_sku": current.sku if current else None,
+            "item_id": str(current.id) if current else None,
             "sku": row.sku,
             "name": row.name,
             "category": row.category,
@@ -481,12 +504,13 @@ async def _plan_items(db: AsyncSession, mapped: list[MappedItem]) -> list[dict]:
 @router.post("/items/preview")
 async def preview_items(
     file: UploadFile = File(...),
+    recode: bool = Form(False),
     db: AsyncSession = Depends(get_db),
     _u: User = Depends(_director_only),
 ):
     header, rows = await _read_upload(file)
     mapped, problems = map_items(header, rows)
-    plan = await _plan_items(db, mapped)
+    plan = await _plan_items(db, mapped, recode)
     cats: dict[str, int] = {}
     for p in plan:
         cats[p["category"] or "—"] = cats.get(p["category"] or "—", 0) + 1
@@ -506,6 +530,7 @@ async def commit_items(
     file: UploadFile = File(...),
     limit: int = Form(10),
     confirm: str = Form(""),
+    recode: bool = Form(False),
     db: AsyncSession = Depends(get_db),
     me: User = Depends(_director_only),
 ):
@@ -516,13 +541,24 @@ async def commit_items(
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             problems[0] if problems else "Nothing to import")
 
-    plan = await _plan_items(db, mapped)
+    plan = await _plan_items(db, mapped, recode)
     by_row = {m.row_no: m for m in mapped}
 
     created: list[dict] = []
+    recoded: list[dict] = []
     for p in plan:
-        if len(created) >= limit:
+        if len(created) + len(recoded) >= limit:
             break
+        if p["action"] == "recode":
+            # The same rename the inventory page does: refuses a code another
+            # part answers to, rewrites every document line, keeps the old
+            # code as an alias, and leaves a line in the part's history.
+            from app.services.sku_codes import rename_item
+            item = await db.get(InventoryItem, UUID(p["item_id"]))
+            done = await rename_item(db, item, p["sku"], user=me)
+            recoded.append({"id": p["item_id"], "sku": done["sku"], "was": done.get("was"),
+                            "name": item.name, "documents": len(done.get("documents") or [])})
+            continue
         if p["action"] != "create":
             continue
         src = by_row[p["row_no"]]
@@ -557,21 +593,24 @@ async def commit_items(
     run_id = await _log_run(
         db, kind="items", filename=file.filename, actor=me,
         created=[("inventory_item", UUID(x["id"])) for x in created],
-        meta={"limit": limit})
+        meta={"limit": limit, "recoded": [{"sku": r["sku"], "was": r["was"]} for r in recoded]})
     await record(db, actor=me, action="import", entity="inventory_item",
                  entity_id=None,
                  after={"source": file.filename, "created": len(created),
-                        "limit": limit, "run_id": run_id})
+                        "recoded": len(recoded), "limit": limit, "run_id": run_id})
     await db.commit()
 
-    remaining = sum(1 for p in plan if p["action"] == "create") - len(created)
+    remaining = (sum(1 for p in plan if p["action"] in ("create", "recode"))
+                 - len(created) - len(recoded))
     return {
         "run_id": run_id,
         "created": len(created),
+        "recoded": len(recoded),
         "remaining_to_import": max(0, remaining),
         "skipped_existing": sum(1 for p in plan if p["action"] == "existing"),
         "duplicates_in_file": sum(1 for p in plan if p["action"] == "duplicate_in_file"),
         "items": created,
+        "recoded_items": recoded,
     }
 
 

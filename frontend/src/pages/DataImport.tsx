@@ -49,6 +49,7 @@ const ACTION: Record<string, [string, string, string]> = {
   existing:          ["Already here",  "Sudah ada",    "text-ink-500 bg-ink-50 border-ink-200"],
   duplicate_in_file: ["Duplicate row", "Baris ganda",  "text-amber-700 bg-amber-50 border-amber-200"],
   no_customer:       ["No customer",   "Tanpa pelanggan", "text-red-700 bg-red-50 border-red-200"],
+  recode:            ["Will re-code",  "Ganti kode",   "text-brand-700 bg-brand-50 border-brand-200"],
   no_lines:          ["No lines",      "Tanpa baris",  "text-red-700 bg-red-50 border-red-200"],
 };
 
@@ -124,9 +125,10 @@ const KINDS: Record<Kind, {
       "Ekspor ini adalah katalog, bukan stok opname: kolom harga dan stoknya kosong, jadi barang masuk tanpa harga dan tanpa kuantitas. Keduanya bisa diisi setelahnya di Inventaris.",
     ],
     columns: [["Part", "Barang"], ["Part no.", "Kode"], ["Category", "Kategori"], ["Unit", "Satuan"]],
-    cells: (r) => [r.name, r.sku, r.category, r.uom],
+    cells: (r) => [r.name, r.current_sku ? `${r.current_sku} → ${r.sku}` : r.sku, r.category, r.uom],
     results: (d) => [
       { key: "created", label: "imported" },
+      { key: "recoded", label: "re-coded to the file's code" },
       { key: "skipped_existing", label: "already there" },
     ],
   },
@@ -175,6 +177,8 @@ export default function DataImportPage() {
   const [confirm, setConfirm] = useState("");
   const [quoteStatus, setQuoteStatus] = useState("draft");
   const [acceptNear, setAcceptNear] = useState(false);
+  // Items only: a part already here under another code takes the file's code.
+  const [recode, setRecode] = useState(false);
   const [done, setDone] = useState<Result | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -190,6 +194,7 @@ export default function DataImportPage() {
     const fd = new FormData();
     fd.append("file", file as File);
     if (kind === "quotations") fd.append("accept_near_names", String(acceptNear));
+    if (kind === "items") fd.append("recode", String(recode));
     Object.entries(extra ?? {}).forEach(([k, v]) => fd.append(k, String(v)));
     return fd;
   };
@@ -219,7 +224,8 @@ export default function DataImportPage() {
   function pick(f: File | null) { setFile(f); reset(); }
   function switchKind(k: Kind) { setKind(k); setFile(null); reset(); }
 
-  const toCreate = preview?.counts?.create ?? 0;
+  // Rows that change something: new parts, and parts taking the file's code.
+  const toCreate = (preview?.counts?.create ?? 0) + (preview?.counts?.recode ?? 0);
   const armed = !!preview && toCreate > 0 && confirm.trim().toUpperCase() === "IMPORT";
   const rowCount = preview?.rows_in_file ?? preview?.sheets_in_file ?? 0;
   // Rows the file itself cannot contribute: a company repeated further down,
@@ -303,6 +309,20 @@ export default function DataImportPage() {
             {file ? t("Choose another file", "Pilih berkas lain") : t("Choose file", "Pilih berkas")}
           </button>
           {file && <span className="text-sm">{file.name}</span>}
+          {kind === "items" && (
+            <label className="basis-full order-last flex items-start gap-2 text-sm cursor-pointer">
+              <input type="checkbox" className="mt-0.5" checked={recode}
+                     onChange={(e) => { setRecode(e.target.checked); reset(); }} />
+              <span>
+                <b>{t("Change the code of parts already here to the code in the file",
+                       "Ganti kode barang yang sudah ada dengan kode di berkas")}</b>
+                <span className="block muted text-[12px]">
+                  {t("A row whose name matches a part already in Inventory gives that part the file's code. Quotations, requests and POs using the old code are updated, and the old code stays on the part, so a line typed with it later still lands on the right part.",
+                     "Baris yang namanya sama dengan barang di Inventaris memberi barang itu kode dari berkas. Penawaran, permintaan, dan PO yang memakai kode lama ikut diperbarui, dan kode lama tetap tersimpan, jadi baris yang nanti diketik dengan kode itu tetap masuk ke barang yang benar.")}
+                </span>
+              </span>
+            </label>
+          )}
           <button
             className="btn-primary ml-auto"
             disabled={!file || runPreview.isPending}
@@ -395,7 +415,7 @@ export default function DataImportPage() {
                          "Impor di bawah dan semuanya akan ditambahkan — yang sudah ada tidak disentuh.")}
                     </div>
                     <div className="mt-1 text-[12px]">
-                      {preview.rows.filter((r) => r.action === "create")
+                      {preview.rows.filter((r) => r.action === "create" || r.action === "recode")
                         .slice(0, 10)
                         .map((r) => String(cfg.cells(r)[0] ?? "")).join(" · ")}
                       {toCreate > 10 && t(` …and ${toCreate - 10} more`,
@@ -417,7 +437,9 @@ export default function DataImportPage() {
               </div>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
                 <div className="text-xl font-semibold spec">{toCreate}</div>
-                <div className="text-[11px] muted">{t("New", "Baru")}</div>
+                <div className="text-[11px] muted">{(preview.counts.recode ?? 0) > 0
+                  ? t(`New · ${preview.counts.recode} re-coded`, `Baru · ${preview.counts.recode} ganti kode`)
+                  : t("New", "Baru")}</div>
               </div>
               <div className="rounded-lg border border-ink-200 px-3 py-2">
                 <div className="text-xl font-semibold spec">{preview.counts.existing ?? 0}</div>
