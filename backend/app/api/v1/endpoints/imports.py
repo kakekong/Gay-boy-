@@ -437,19 +437,37 @@ async def commit_accounts(
 # ── Parts catalogue ──────────────────────────────────────────────────────────
 
 async def _plan_items(db: AsyncSession, mapped: list[MappedItem],
-                      recode: bool = False) -> list[dict]:
-    """What each row will do. With `recode`, a row whose code is new but
-    whose name is a part already in the system — found the way documents
-    find parts (stock_sync.ItemIndex: the name, then the name with spacing
-    and punctuation ignored) — gives that part the file's code instead of
-    creating a second one."""
+                      recode: bool = False, matches: dict | None = None) -> list[dict]:
+    """What each row will do.
+
+    With `recode`, a row whose code is new but whose name is a part already in
+    the system gives that part the file's code instead of creating a second
+    one. "Already in the system" is decided the way the catalogue decides it
+    everywhere else (stock_sync.ItemIndex, the inventory duplicate finder):
+    the same name once case, spacing and punctuation are ignored.
+
+    A part named in other words — other jargon, the other language — is not
+    matched automatically. Each such row instead lists the parts whose names
+    are most like it (services/name_match), and `matches` is the person's
+    decision per row: {row_no: item id} links the row to that part, and
+    {row_no: "new"} makes it a new part even where the name matched.
+    """
+    from app.services.name_match import similar, sizes
     from app.services.stock_sync import ItemIndex
 
+    matches = {int(k): str(v) for k, v in (matches or {}).items()} if recode else {}
     items = (await db.scalars(select(InventoryItem))).all()
+    by_id = {str(i.id): i for i in items}
     by_sku = {i.sku: i.id for i in items}
     by_name = {(i.name or "").strip().lower(): i.sku for i in items}
     index = ItemIndex(items)
-    taken: dict = {}      # part id → the row that re-codes it
+    # Part id → the row that re-codes it. The person's own links are claimed
+    # first, so an automatic match never takes a part they gave to a row.
+    taken: dict = {}
+    for row in mapped:
+        it = by_id.get(matches.get(row.row_no, ""))
+        if it is not None and it.id not in taken:
+            taken[it.id] = row.row_no
 
     seen: set[str] = set()
     plan: list[dict] = []
@@ -457,16 +475,33 @@ async def _plan_items(db: AsyncSession, mapped: list[MappedItem],
         warnings = list(row.warnings)
         action = "create"
         current = None
-        if row.sku in by_sku or (recode and index.find(row.sku) is not None):
+        manual = False
+        choice = matches.get(row.row_no)
+        owner = index.find(row.sku) if recode else None
+        if row.sku in by_sku or owner is not None:
             action = "existing"
+            if choice and choice != "new" and owner is not None and str(owner.id) != choice:
+                warnings.append(f"{row.sku} already belongs to {owner.sku} {owner.name}, "
+                                f"so it can't be given to another part")
         elif row.sku in seen:
             action = "duplicate_in_file"
             warnings.append("this part number appears twice in the file")
-        elif recode:
+        elif recode and choice and choice != "new":
+            it = by_id.get(choice)
+            if it is None:
+                warnings.append("the part you linked is no longer in Inventory")
+            elif taken.get(it.id) != row.row_no:
+                action = "duplicate_in_file"
+                warnings.append(f"you linked {it.sku} to row {taken.get(it.id)} as well")
+            else:
+                action, current, manual = "recode", it, True
+                seen.add(row.sku)
+                warnings.append(f"{it.sku} → {row.sku} (linked by hand)")
+        elif recode and choice != "new":
             hit = index.find(None, row.name)
             if hit is not None and hit.id in taken:
-                action = "duplicate_in_file"
-                warnings.append(f"same part as row {taken[hit.id]} ({hit.sku} {hit.name})")
+                warnings.append(f"its name matches {hit.sku}, which row {taken[hit.id]} "
+                                f"is linked to — this one comes in as a new part")
             elif hit is not None:
                 action = "recode"
                 current = hit
@@ -477,16 +512,35 @@ async def _plan_items(db: AsyncSession, mapped: list[MappedItem],
         if action == "create":
             seen.add(row.sku)
             other = by_name.get(row.name.strip().lower())
-            if other:
+            if other and not recode:
                 warnings.append(
                     f"an item called this already exists under part number "
                     f"{other} — importing anyway, since the part number differs")
+        # Parts that may be this one under other words, for the person to
+        # link by hand. Not offered for a part already given to another row.
+        suggestions = []
+        if recode and action == "create":
+            mine = sizes(row.name)
+            for sc, it in similar(row.name, [i for i in items if i.id not in taken]):
+                theirs = sizes(it.name)
+                suggestions.append({
+                    "id": str(it.id), "sku": it.sku, "name": it.name, "score": sc,
+                    "stock": float(it.current_stock or 0), "uom": it.uom,
+                    # Only a real clash: one name carrying extra numbers
+                    # (a P/N, a drawing no.) is not a different size.
+                    "sizes_differ": bool(mine and theirs
+                                         and not (mine <= theirs or theirs <= mine)),
+                })
 
         plan.append({
             "row_no": row.row_no,
             "action": action,
             "current_sku": current.sku if current else None,
+            "current_name": current.name if current else None,
             "item_id": str(current.id) if current else None,
+            "manual": manual,
+            "choice": choice,
+            "suggestions": suggestions,
             "sku": row.sku,
             "name": row.name,
             "category": row.category,
@@ -501,16 +555,29 @@ async def _plan_items(db: AsyncSession, mapped: list[MappedItem],
     return plan
 
 
+def _matches(raw: str) -> dict:
+    """The person's links, as sent by the preview: {row_no: item id | "new"}."""
+    import json
+    if not (raw or "").strip():
+        return {}
+    try:
+        d = json.loads(raw)
+        return {int(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except (ValueError, TypeError):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "matches must be JSON {row: item id}")
+
+
 @router.post("/items/preview")
 async def preview_items(
     file: UploadFile = File(...),
     recode: bool = Form(False),
+    matches: str = Form("", description='JSON {row_no: item id or "new"}'),
     db: AsyncSession = Depends(get_db),
     _u: User = Depends(_director_only),
 ):
     header, rows = await _read_upload(file)
     mapped, problems = map_items(header, rows)
-    plan = await _plan_items(db, mapped, recode)
+    plan = await _plan_items(db, mapped, recode, _matches(matches))
     cats: dict[str, int] = {}
     for p in plan:
         cats[p["category"] or "—"] = cats.get(p["category"] or "—", 0) + 1
@@ -531,6 +598,7 @@ async def commit_items(
     limit: int = Form(10),
     confirm: str = Form(""),
     recode: bool = Form(False),
+    matches: str = Form(""),
     db: AsyncSession = Depends(get_db),
     me: User = Depends(_director_only),
 ):
@@ -541,7 +609,7 @@ async def commit_items(
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             problems[0] if problems else "Nothing to import")
 
-    plan = await _plan_items(db, mapped, recode)
+    plan = await _plan_items(db, mapped, recode, _matches(matches))
     by_row = {m.row_no: m for m in mapped}
 
     created: list[dict] = []

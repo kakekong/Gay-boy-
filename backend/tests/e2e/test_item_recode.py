@@ -95,6 +95,56 @@ async def main():
     p2 = (await cl.post("/imports/items/preview", headers=h, files=up(), data={"recode": "true"})).json()
     check("running it again changes nothing", set(p2["counts"]) == {"existing"}, p2["counts"])
 
+    # ── Same part, other words: suggested, then linked by hand ─────────────
+    import json
+    NM = "".join(chr(65 + int(c, 16)) for c in TAG)  # letters only: no stray sizes
+    async with SessionLocal() as db:
+        j = InventoryItem(sku=f"STK-J{NM}", name=f"ROLLER CHAIN 415S {NM}", uom="roll", current_stock=7)
+        k = InventoryItem(sku=f"STK-K{NM}", name=f"COTTER PIN SS 8X80MM {NM}", uom="pcs")
+        m = InventoryItem(sku=f"STK-M{NM}", name=f"BOLT M20 {NM}", uom="pcs")
+        db.add_all([j, k, m]); await db.commit()
+        J, K, M = str(j.id), str(k.id), str(m.id)
+    data2 = workbook([
+        [f"21{NM}", f"RANTAI 415S {NM}", "INV", "ROL", 10, 80400],          # row 2: other words
+        [f"22{NM}", f"SPLIT PIN 8 X 80 {NM}", "INV", "PCS", 10, 9125],      # row 3: other words
+        [f"23{NM}", f"BOLT M20 {NM}", "INV", "PCS", 5, 1000],               # row 4: same name
+        [f"24{NM}", f"CONVEYOR ROLLER {NM}", "INV", "PCS", 1, 1],           # row 5: link to M too
+    ])
+    up2 = lambda: {"file": ("stok2.xlsx", data2, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    p = (await cl.post("/imports/items/preview", headers=h, files=up2(), data={"recode": "true"})).json()
+    r2 = {x["row_no"]: x for x in p["rows"]}
+    check("a part named in other words is not linked automatically", r2[2]["action"] == "create")
+    check("…but it is suggested, best first", (r2[2]["suggestions"] or [{}])[0].get("id") == J, r2[2]["suggestions"])
+    check("jargon is read across: split pin ↔ cotter pin is suggested",
+          any(x["id"] == K for x in r2[3]["suggestions"]), r2[3]["suggestions"])
+    links = {"2": J, "3": K, "4": "new", "5": M}
+    p = (await cl.post("/imports/items/preview", headers=h, files=up2(),
+                       data={"recode": "true", "matches": json.dumps(links)})).json()
+    r2 = {x["row_no"]: x for x in p["rows"]}
+    check("linked by hand, the row re-codes that part",
+          r2[2]["action"] == "recode" and r2[2]["item_id"] == J and r2[2]["manual"]
+          and r2[3]["action"] == "recode" and r2[3]["item_id"] == K)
+    check("'add as new' overrides a same-name match", r2[4]["action"] == "create", r2[4]["action"])
+    check("…so the part it matched can be linked to another row", r2[5]["action"] == "recode"
+          and r2[5]["item_id"] == M, r2[5])
+    clash = {"2": J, "3": J}
+    p = (await cl.post("/imports/items/preview", headers=h, files=up2(),
+                       data={"recode": "true", "matches": json.dumps(clash)})).json()
+    r3 = {x["row_no"]: x for x in p["rows"]}
+    check("one part can't be linked to two rows", r3[2]["action"] == "recode"
+          and r3[3]["action"] == "duplicate_in_file", (r3[2]["action"], r3[3]["action"]))
+    r = await cl.post("/imports/items/commit", headers=h, files=up2(),
+                      data={"recode": "true", "matches": json.dumps(links), "limit": "100", "confirm": "IMPORT"})
+    d = r.json()
+    async with SessionLocal() as db:
+        j = await db.get(InventoryItem, uuid.UUID(J)); k = await db.get(InventoryItem, uuid.UUID(K))
+        m = await db.get(InventoryItem, uuid.UUID(M))
+        check("importing follows the links: the linked parts take the file's codes",
+              (j.sku, k.sku, m.sku) == (f"21{NM}", f"22{NM}", f"24{NM}"), (j.sku, k.sku, m.sku, str(d)[:200]))
+        check("…and keep their stock", float(j.current_stock) == 7)
+        n = await db.scalar(select(func.count()).select_from(InventoryItem).where(InventoryItem.sku == f"23{NM}"))
+        check("the row marked new came in as a new part", n == 1, n)
+
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     if FAIL:
         sys.exit(1)

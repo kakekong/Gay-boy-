@@ -1,8 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
   Upload, Loader2, FileSpreadsheet, Eye, AlertTriangle, CheckCircle2,
-  UserX, Download, Users, Package, BookOpen, FileText,
+  UserX, Download, Users, Package, BookOpen, FileText, Link2, Search, Undo2,
 } from "lucide-react";
 import clsx from "clsx";
 import { api } from "@/api/client";
@@ -179,6 +179,9 @@ export default function DataImportPage() {
   const [acceptNear, setAcceptNear] = useState(false);
   // Items only: a part already here under another code takes the file's code.
   const [recode, setRecode] = useState(false);
+  // Items only: the person's own decisions per row — link it to this part
+  // (an item id), or "new" to bring it in as a new part.
+  const [matches, setMatches] = useState<Record<number, string>>({});
   const [done, setDone] = useState<Result | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -190,18 +193,19 @@ export default function DataImportPage() {
     ?? t("Something went wrong", "Terjadi kesalahan"),
   );
 
-  const body = (extra?: Record<string, string | number | boolean>) => {
+  const body = (extra?: Record<string, string | number | boolean>, m = matches) => {
     const fd = new FormData();
     fd.append("file", file as File);
     if (kind === "quotations") fd.append("accept_near_names", String(acceptNear));
     if (kind === "items") fd.append("recode", String(recode));
+    if (kind === "items" && recode) fd.append("matches", JSON.stringify(m));
     Object.entries(extra ?? {}).forEach(([k, v]) => fd.append(k, String(v)));
     return fd;
   };
   const form = { headers: { "Content-Type": "multipart/form-data" } };
 
   const runPreview = useMutation({
-    mutationFn: () => api.post(`/imports/${kind}/preview`, body(), form)
+    mutationFn: (m: Record<number, string> | void) => api.post(`/imports/${kind}/preview`, body(undefined, m ?? matches), form)
       .then((r) => r.data as Preview),
     onSuccess: (d) => { setPreview(d); setErr(null); },
     onError: fail,
@@ -215,7 +219,17 @@ export default function DataImportPage() {
     onError: fail,
   });
 
+  // Link a row to a part (an id), mark it new ("new"), or undo (null) — and
+  // re-run the preview, so what it says is exactly what Import will do.
+  function link(row: number, v: string | null) {
+    const next = { ...matches };
+    if (v === null) delete next[row]; else next[row] = v;
+    setMatches(next);
+    setDone(null);
+    runPreview.mutate(next);
+  }
   function reset() {
+    setMatches({});
     setPreview(null);            // the plan is stale the moment anything changes
     setDone(null);
     setErr(null);
@@ -547,6 +561,7 @@ export default function DataImportPage() {
                     <th className="w-8">#</th>
                     {cfg.columns.map(([en, id]) => <th key={en}>{t(en, id)}</th>)}
                     <th>{t("Status", "Status")}</th>
+                    {kind === "items" && recode && <th className="min-w-[280px]">{t("Same part as", "Sama dengan")}</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -568,6 +583,11 @@ export default function DataImportPage() {
                           {t(ACTION[r.action]?.[0] ?? r.action, ACTION[r.action]?.[1] ?? r.action)}
                         </span>
                       </td>
+                      {kind === "items" && recode && (
+                        <td className="py-2">
+                          <MatchCell r={r} busy={runPreview.isPending} onLink={(v) => link(r.row_no, v)} />
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -657,6 +677,101 @@ export default function DataImportPage() {
           rather than in Clear test data: the moment you want an undo is the
           moment you have just pressed Import. */}
       <ImportRuns />
+    </div>
+  );
+}
+
+
+/**
+ * One row's answer to "is this a part we already have?" on the items import.
+ * An automatic match (same name) can be refused; a row with no match lists
+ * the parts whose names are most alike, and any part can be found by search
+ * and linked by hand — for the same part named in other words.
+ */
+function MatchCell({ r, busy, onLink }: {
+  r: PlanRow; busy: boolean; onLink: (v: string | null) => void;
+}) {
+  const t = useT();
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<{ id: string; sku: string; name: string }[]>([]);
+  const [dropped, setDropped] = useState<string[]>([]);
+  useEffect(() => {
+    const term = q.trim();
+    if (term.length < 2) { setHits([]); setDropped([]); return; }
+    const h = setTimeout(() => {
+      api.get("/inventory/suggest", { params: { q: term, limit: 6 } })
+        .then((res) => { setHits(res.data?.items ?? []); setDropped(res.data?.dropped ?? []); })
+        .catch(() => setHits([]));
+    }, 250);
+    return () => clearTimeout(h);
+  }, [q]);
+
+  const part = (sku: string, name: string) => (
+    <span className="min-w-0"><span className="spec text-[11px] font-semibold">{sku}</span>{" "}
+      <span className="text-ink-700">{name}</span></span>
+  );
+
+  if (r.action === "recode") {
+    return (
+      <div className="text-[12px] space-y-1">
+        <div className="flex items-start gap-1.5">
+          <Link2 size={13} className="text-brand-600 shrink-0 mt-0.5" />
+          {part(r.current_sku, r.current_name)}
+        </div>
+        <div className="text-[11px] muted">
+          {r.manual ? t("Linked by you", "Ditautkan oleh Anda") : t("Same name", "Nama sama")}
+        </div>
+        <button type="button" disabled={busy} className="text-[11px] text-brand-700 hover:underline inline-flex items-center gap-1"
+                onClick={() => onLink(r.manual ? null : "new")}>
+          <Undo2 size={11} />
+          {r.manual ? t("Undo the link", "Batalkan tautan") : t("Not the same part: add as new", "Bukan barang yang sama: tambah baru")}
+        </button>
+      </div>
+    );
+  }
+  if (r.action !== "create") return <span className="text-[11px] muted">—</span>;
+  return (
+    <div className="text-[12px] space-y-1.5">
+      {r.choice === "new" && (
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] muted">{t("Kept as a new part by you", "Dijadikan barang baru oleh Anda")}</span>
+          <button type="button" disabled={busy} className="text-[11px] text-brand-700 hover:underline" onClick={() => onLink(null)}>
+            {t("Undo", "Batal")}
+          </button>
+        </div>
+      )}
+      {(r.suggestions ?? []).length > 0 && (
+        <div className="text-[11px] muted">{t("Similar parts already here:", "Barang mirip yang sudah ada:")}</div>
+      )}
+      {(r.suggestions ?? []).map((s: any) => (
+        <button key={s.id} type="button" disabled={busy} onClick={() => onLink(s.id)}
+                className="w-full text-left rounded border border-ink-200 hover:border-brand-400 hover:bg-brand-50 px-2 py-1 flex items-start gap-2">
+          <span className="spec text-[11px] text-brand-700 shrink-0">{Math.round(s.score * 100)}%</span>
+          <span className="min-w-0 flex-1">
+            {part(s.sku, s.name)}
+            {s.sizes_differ && (
+              <span className="ml-1 rounded bg-amber-50 text-amber-800 px-1 text-[10px]">{t("sizes differ", "ukuran beda")}</span>
+            )}
+          </span>
+          <span className="text-[11px] text-brand-700 shrink-0">{t("Same", "Sama")}</span>
+        </button>
+      ))}
+      <div className="relative">
+        <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-ink-400" />
+        <input className="input py-1 pl-6 text-[12px] w-full" value={q} onChange={(e) => setQ(e.target.value)}
+               placeholder={t("Find the part in Inventory…", "Cari barang di Inventaris…")} />
+      </div>
+      {hits.length > 0 && dropped.length > 0 && ((d: string[]) => (
+        <div className="text-[11px] text-amber-800">
+          {t(`No part has ${d.map((w) => `“${w}”`).join(", ")} — showing results without ${d.length === 1 ? "it" : "them"}`, `Tidak ada barang dengan ${d.map((w) => `“${w}”`).join(", ")} — hasil tanpa kata itu`)}
+        </div>
+      ))(dropped)}
+      {hits.map((h) => (
+        <button key={h.id} type="button" disabled={busy} onClick={() => { setQ(""); onLink(h.id); }}
+                className="w-full text-left rounded px-2 py-1 hover:bg-brand-50 flex items-start gap-2">
+          {part(h.sku, h.name)}
+        </button>
+      ))}
     </div>
   );
 }
