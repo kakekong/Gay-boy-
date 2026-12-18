@@ -91,7 +91,10 @@ async def main():
     r = await sug(q=f"6205 {TAG} zz")
     check("words match in any order", KEEP in {x["sku"] for x in r}, str(r)[:200])
     r = await sug(q=f"bearing {TAG} nothing-like-this")
-    check("each extra word narrows the list — to nothing if nothing fits", r == [], str(r)[:200])
+    # A word no part contains no longer empties the list: it is skipped (and
+    # named by the endpoint), so the words that do fit still find the part.
+    check("a word no part has is skipped, not allowed to empty the list",
+          {x["sku"] for x in r} >= {KEEP, DUP}, str(r)[:200])
     r = await sug(q=KEEP)
     check("a SKU typed exactly comes first", r and r[0]["sku"] == KEEP, str(r)[:200])
     check("...and the suggestion carries what fills the line",

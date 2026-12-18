@@ -79,7 +79,7 @@ export function ProductSuggestInput({
     queryKey: ["inventory-suggest", term.trim().toLowerCase(), customerId ?? ""],
     queryFn: ({ pageParam }) => api.get("/inventory/suggest", {
       params: { q: term.trim(), limit: PAGE, offset: pageParam, customer_id: customerId || undefined },
-    }).then((r) => r.data as { items: CatalogueHit[]; total: number }),
+    }).then((r) => r.data as { items: CatalogueHit[]; total: number; dropped?: string[] }),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => {
       const loaded = pages.reduce((n, pg) => n + pg.items.length, 0);
@@ -91,6 +91,7 @@ export function ProductSuggestInput({
   });
   const list = enabled ? (hits.data?.pages ?? []).flatMap((pg) => pg.items) : [];
   const total = enabled ? (hits.data?.pages?.[0]?.total ?? 0) : 0;
+  const dropped = enabled ? (hits.data?.pages?.[0]?.dropped ?? []) : [];
   const more = () => {
     if (hits.hasNextPage && !hits.isFetchingNextPage) hits.fetchNextPage();
   };
@@ -162,6 +163,11 @@ export function ProductSuggestInput({
           <li className="px-3 py-1 text-[10px] uppercase tracking-wide muted">
             {t(`Already in the catalogue — ${total} match`, `Sudah ada di katalog — ${total} cocok`)}
           </li>
+          {dropped.length > 0 && ((d: string[]) => (
+            <li className="px-3 pb-1 text-[11px] text-amber-800">
+              {t(`No part has ${d.map((w) => `“${w}”`).join(", ")} — showing results without ${d.length === 1 ? "it" : "them"}`, `Tidak ada barang dengan ${d.map((w) => `“${w}”`).join(", ")} — hasil tanpa kata itu`)}
+            </li>
+          ))(dropped)}
           {list.map((h, i) => (
             <li key={h.id} role="option" aria-selected={i === active} data-idx={i}
               // mousedown, not click: the input's blur would otherwise close

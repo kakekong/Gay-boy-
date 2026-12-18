@@ -295,14 +295,15 @@ async def suggest(q: str = "", limit: int = Query(20, ge=1, le=200),
     words = [w for w in (q or "").strip().split() if w]
     if not words or len("".join(words)) < 2:
         return {"items": [], "total": 0}
-    hay = func.concat(InventoryItem.name, " ", InventoryItem.sku)
     stmt = select(InventoryItem).where(InventoryItem.is_active.is_(True))
     # On a customer's price request: only that customer's parts, so a line
     # never takes another customer's code.
     if customer_id:
         stmt = stmt.where(InventoryItem.customer_id == customer_id)
-    for w in words[:8]:
-        stmt = stmt.where(hay.ilike(f"%{w}%"))
+    # Every word narrows the list; a word that would leave nothing is skipped
+    # and reported, so "gigi 60" still finds the 60 (services/item_search).
+    from app.services.item_search import narrow
+    stmt, words, dropped = await narrow(db, stmt, " ".join(words))
     whole = " ".join(words)
     from sqlalchemy import case
     rank = case(
@@ -317,7 +318,7 @@ async def suggest(q: str = "", limit: int = Query(20, ge=1, le=200),
                       InventoryItem.id)
         .limit(limit).offset(offset)
     )).all()
-    return {"total": total, "items": [_strip_stock({
+    return {"total": total, "dropped": dropped, "items": [_strip_stock({
         "id": str(r.id), "sku": r.sku, "name": r.name, "category": r.category,
         "uom": r.uom, "link": r.link, "current_stock": float(r.current_stock or 0),
     }, _u) for r in rows]}
@@ -535,9 +536,6 @@ async def list_items(
     stmt = select(InventoryItem)
     if only_active:
         stmt = stmt.where(InventoryItem.is_active.is_(True))
-    if q:
-        like = f"%{q}%"
-        stmt = stmt.where((InventoryItem.name.ilike(like)) | (InventoryItem.sku.ilike(like)))
     if category:
         stmt = stmt.where(InventoryItem.category == category)
     if only_low:
@@ -556,6 +554,10 @@ async def list_items(
     elif stock_status == "ok":
         stmt = stmt.where(InventoryItem.current_stock > 0,
                           InventoryItem.current_stock >= InventoryItem.reorder_point)
+    # Each word typed narrows the list, in any order; a word no part matches
+    # is skipped rather than emptying it (services/item_search), and named.
+    from app.services.item_search import narrow
+    stmt, _used, dropped = await narrow(db, stmt, q)
     total = await db.scalar(
         select(func.count()).select_from(stmt.subquery())
     ) or 0
@@ -601,7 +603,7 @@ async def list_items(
                                if x["state"] == "short"), 4),
         })
     return {"items": [_strip_stock(x, _u) for x in out], "total": total,
-            "limit": limit, "offset": offset}
+            "limit": limit, "offset": offset, "dropped": dropped}
 
 
 @router.get("/summary")

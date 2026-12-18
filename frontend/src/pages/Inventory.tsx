@@ -103,7 +103,7 @@ export default function InventoryPage() {
         category: category || undefined,
         limit: shown,
       },
-    }).then((r) => r.data as { items: Item[]; total: number }),
+    }).then((r) => r.data as { items: Item[]; total: number; dropped?: string[] }),
     // Keep the rows on screen while the next page loads.
     placeholderData: (prev, prevQuery) =>
       prevQuery?.queryKey[1] === q && prevQuery?.queryKey[2] === statusFilter
@@ -222,6 +222,13 @@ export default function InventoryPage() {
           <Filter size={12} className="inline mr-1" />
           {items.data ? total : "…"} {t("of", "dari")} {stats.data?.tracked ?? "…"} {t("items", "barang")}
         </div>
+        {/* A word no part matches is skipped, not allowed to empty the list —
+            and said, so nobody reads the results as matching it. */}
+        {!!items.data?.dropped?.length && ((d) => (
+          <div className="basis-full text-xs text-amber-800">
+            {t(`No part has ${d.map((w) => `“${w}”`).join(", ")} — showing results without ${d.length === 1 ? "it" : "them"}`, `Tidak ada barang dengan ${d.map((w) => `“${w}”`).join(", ")} — hasil tanpa kata itu`)}
+          </div>
+        ))(items.data.dropped)}
       </div>
 
       {/* Table */}
